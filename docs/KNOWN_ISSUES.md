@@ -19,6 +19,26 @@ strings produced by `chr()` are flagged as character strings, so `length()`,
 byte escapes (`"\xFF"`) remain byte-oriented until validated in place with
 `utf8::decode($s)`.
 
+### `<$fh>` removes the newline
+
+Perl keeps the `"\n"` at the end of each line that `<$fh>` reads; Strada
+removes it, for one line and for `my @lines = <$fh>`.
+
+| | Perl | Strada |
+|---|---|---|
+| `my $l = <$fh>;` on `"one\n"` | `"one\n"` | `"one"` |
+| on `"two\r\n"` (from a file) | `"two\r\n"` | `"two\r"` |
+| an empty line | `"\n"` (true) | `""` (false) |
+
+- `chomp` is not needed, and does no harm.
+- Write a line back with `say($line)`; Perl's `print $line` would join the lines.
+- `while (my $l = <$fh>)` and `while (<$fh>)` do not stop at an empty line
+  (they test `defined`, as in Perl). `if ($l)` is false for one.
+- Whether the last line ended with a newline is not known. Use
+  `core::slurp($path)` when the exact text matters.
+- `use P5;` has Perl's way: `P5::line($fh)` and `P5::lines($fh)` keep the line
+  ends.
+
 ## Syntax Perl Has and Strada Does Not
 
 Not bugs, but a common source of parse errors when writing from Perl habit:

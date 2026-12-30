@@ -855,6 +855,7 @@ say(STDERR, "error output");
 my str $input = <STDIN>;                         # Read from stdin
 
 # Diamond operator <$fh> - read line from filehandle
+# (unlike Perl the newline is removed: no chomp needed, write back with say)
 my scalar $fh = core::open("file.txt", "r");
 my str $line = <$fh>;                         # Read one line
 while (defined($line)) {

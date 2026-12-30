@@ -1331,10 +1331,11 @@ File handles are reference-counted scalars; auto-closed on scope exit. Modes: `"
 
 ```strada
 my scalar $fh = core::open("file.txt", "r");
-while (defined(my $line = <$fh>)) {      # diamond op strips newline; undef at EOF
+while (defined(my $line = <$fh>)) {      # removes the newline (Perl keeps it); undef at EOF
     say($line);
 }
 core::close($fh);    # explicit close optional — also auto on scope exit
+# Perl's line reads, newline kept: use P5; P5::line($fh), P5::lines($fh)
 
 # Create a file with chosen permissions: a raw descriptor, mode "w", "a",
 # "rw" or "wx" ("wx" fails if the path exists). Without the third argument

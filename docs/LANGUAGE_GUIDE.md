@@ -2380,6 +2380,11 @@ my str $line = <STDIN>;          # Read a line from stdin
 print(STDERR, "debug: x=" . $x);
 ```
 
+Unlike Perl, `<$fh>` removes the newline (also in `my @lines = <$fh>`): no
+`chomp` is needed, and a line is written back with `say`, not `print`. Use
+`core::slurp` when the exact text matters, or `P5::line($fh)` and
+`P5::lines($fh)` (`use P5;`), which keep the line ends as Perl does.
+
 ### File Test Operators
 
 Perl-style file test operators check file properties:

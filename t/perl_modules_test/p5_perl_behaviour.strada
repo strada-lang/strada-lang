@@ -1,0 +1,18 @@
+# P5: what perl2strada's output calls. The expected text is Perl's.
+use P5;
+use Scalar::Util;
+func show { my $t = join("|", map { defined($_) ? $_ : "undef" } @_); $t =~ s/\r/\\r/g; $t =~ s/\n/\\n/g; print($t . "\n"); }
+func main() int {
+    my $text = "one\ntwo\r\n\n0\nlast"; my $fh;
+    $fh = core::open_str($text, "r"); my $first = P5::line($fh); my @rest = P5::lines($fh); show($first, @rest); show(P5::line($fh)); core::close($fh);
+    $fh = core::open_str($text, "r"); my $n = 0; $P5::NR = 0; while (defined(my $l = P5::line($fh))) { $n++; } show($n, $P5::NR); core::close($fh);
+    { local $P5::RS = undef; $fh = core::open_str($text, "r"); show(P5::line($fh)); show(P5::line($fh)); core::close($fh); }
+    my $para = "a\nb\n\n\nc\n"; { local $P5::RS = ""; $fh = core::open_str($para, "r"); show(P5::lines($fh)); core::close($fh); }
+    { local $P5::RS = "o"; $fh = core::open_str($text, "r"); show(P5::lines($fh)); core::close($fh); }
+    my $r = P5::eval(func { die("plain\n"); return 1; }); show($r, $P5::err); $r = P5::eval(func { return 5; }); show($r, $P5::err);
+    my @l = P5::eval(func { return (1, 2, 3); }); show(@l); P5::eval(func { die({ code => 7 }); }); show($P5::err->{"code"});
+    my $s = "aXbXc"; while (P5::match_g(\$s, "X", 0, 0, 0)) { show(P5::pos(\$s)); } show(P5::pos(\$s));
+    my $c = "x\r\n"; show(P5::chomp(\$c), $c); my $d = "abc"; show(P5::chop(\$d), $d);
+    show(P5::sum(1, 2, 3), P5::first(func { return $_ > 1; }, 1, 2, 3)); show(1 == 1, P5::looks_like_number("1e3") ? 1 : 0, lc("ABC"));
+    return 0;
+}

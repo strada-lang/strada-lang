@@ -1,0 +1,1042 @@
+# P5 - Perl 5's own behaviour, for the places where Strada differs.
+#
+# perl2strada writes calls to this module. It is ordinary Strada, so a program
+# can use it by hand as well:
+#
+#     use P5;
+#     my $line  = P5::line($fh);      # keeps the "\n", as Perl's <$fh>
+#     my @lines = P5::lines($fh);     # every line that is left
+#
+# P5::line / P5::lines   one line / all lines with their line ends; $P5::RS is
+#                        Perl's $/ (undef: the whole file, "": paragraphs)
+#                        and $P5::NR its $.
+# P5::slurp($fh)         what is left of a file
+# P5::eval(FUNC)         eval { }; the error is in $P5::err (Perl's $@)
+# P5::die, P5::warn      add " at FILE line N." to a text without a line end
+# P5::pos(\$s)          pos($s), after P5::match_g
+#
+# The other functions have the name of the Perl function or module function
+# they stand for. P5::Test has those for tests, P5::Temp File::Temp's objects.
+
+package P5;
+
+# the error of the last eval ("" when it went well): Perl's $@
+our $err = "";
+
+func eval {
+    my $f = shift;
+    my $want = wantarray();
+    my @r;
+    $P5::err = "";
+    try {
+        if ($want) { @r = $f->(@_); }
+        else { my $x = $f->(@_); @r = ($x); }
+    } catch ($e) {
+        $P5::err = $e;
+        return;
+    }
+    $P5::err = "";
+    if ($want) { return @r; }
+    return $r[0];
+}
+
+func call { my $f = shift; return $f->(@_); }
+
+# %_, behind a reference: *_ = $hashref makes it another hash
+our $topic_h = {};
+
+our $on_warn;
+
+our $on_die;
+
+# "... at FILE line N.", as Perl adds to a message without a line end
+func at_line($text, $c) {
+    if ($text =~ /\n$/) { return $text; }
+    return $text . " at " . $c->{"file"} . " line " . $c->{"line"} . ".\n";
+}
+
+func die {
+    my $c = core::caller(0);
+    if (scalar(@_) == 1 && ref($_[0]) ne "") { if ($P5::on_die) { $P5::on_die->($_[0]); } die($_[0]); }
+    my $t = P5::at_line(scalar(@_) && join("", @_) ne "" ? join("", @_) : "Died", $c);
+    if ($P5::on_die) { $P5::on_die->($t); }
+    die($t);
+}
+
+func warn {
+    my $c = core::caller(0);
+    my $t = P5::at_line(scalar(@_) && join("", @_) ne "" ? join("", @_) : "Warning: something's wrong", $c);
+    if ($P5::on_warn) { $P5::on_warn->($t); return 1; }
+    core::flush(STDOUT);
+    print(STDERR, $t);
+    return 1;
+}
+
+# Carp::carp and cluck: "at FILE line N." of the caller's caller
+func carp {
+    my $c = core::caller(1) // core::caller(0);
+    my $t = join("", @_) . " at " . ($c->{"file"} // "?") . " line " . ($c->{"line"} // 0) . ".\n";
+    if ($P5::on_warn) { $P5::on_warn->($t); return 1; }
+    core::flush(STDOUT);
+    print(STDERR, $t);
+    return 1;
+}
+
+func unsupported($what) { my $c = core::caller(0); die(P5::at_line("Not converted from Perl: " . $what, $c)); }
+
+# $INC{"X/Y.pm"}
+our %inc_set;
+func inc($f) { my $n = "" . $f; $n =~ s/\.pm$//; $n =~ s/\//::/g; return exists($P5::inc_set{$f}) ? $P5::inc_set{$f} : $P5::subs_mod{$n} ? $f : undef; }
+
+func set_inc($f, $v) { $P5::inc_set{$f} = $v; return $v; }
+
+# *{"PACKAGE::DATA"}: the handles that programs give a name
+our %sym_fhs;
+func sym_fh { my $n = shift; if (scalar(@_)) { $P5::sym_fhs{$n} = shift; } return $n =~ /::STDIN$/ ? STDIN : $n =~ /::STDOUT$/ ? STDOUT : $n =~ /::STDERR$/ ? STDERR : $P5::sym_fhs{$n}; }
+
+func tainted($v) { return 0; }
+
+# subs named like a word of the language have a "_" at the end
+func meth_name($m) { return ref($m) eq "" && $m =~ /^(?:bool|str|int|num|scalar|array|hash|void|dynamic|char|byte|float|double|q|qq|qw|qr|m|s|y|tr)$/ ? $m . "_" : $m; }
+
+our @INC;
+
+# $x =~ /.../g as a condition, with the position that pos() tells. The table
+# has the position, the text it belongs to and whether the match was empty.
+our %pos_of;
+func match_g($r, $re, $at, $keep, $front) {
+    my $s = $$r;
+    if (!defined($s)) { return 0; }
+    $s = "" . $s;
+    my $id = core::refaddr($r);
+    my $e = $P5::pos_of{$id};
+    my $p = 0;
+    my $was_empty = 0;
+    if ($e && $e->[1] eq $s) { $p = $e->[0]; $was_empty = $e->[2]; }
+    my $n = length($s);
+    while ($p <= $n) {
+        my $ok;
+        # the last group is what follows the match: that gives the position
+        if ($front && $p > 0 && $p < 60000) { $ok = $s =~ /\A(?s:.{${p}}.*?)\K(?:${re})(?=((?s:.*))\z)/; }
+        else { my $rest = $p > 0 ? substr($s, $p) : $s; $ok = $rest =~ /(?:${re})(?=((?s:.*))\z)/; }
+        if (!$ok) { last; }
+        my $len = length($&);
+        my @g = captures();
+        my $start = $n - length($g[-1]) - $len;
+        if ($len == 0 && $was_empty && $start == $p) { if ($at) { last; } $p++; $was_empty = 0; next; }
+        $P5::pos_of{$id} = [$start + $len, $s, $len == 0 ? 1 : 0];
+        return 1;
+    }
+    if (!$keep) { delete($P5::pos_of{$id}); }
+    return 0;
+}
+
+func pos($r) {
+    my $e = $P5::pos_of{core::refaddr($r)};
+    return $e && defined($$r) && $e->[1] eq $$r ? $e->[0] : undef;
+}
+
+# variables that just got a new value have no position any more
+func no_pos { foreach my $r (@_) { delete($P5::pos_of{core::refaddr($r)}); } return 1; }
+
+func set_pos($r, $p) {
+    my $id = core::refaddr($r);
+    if (!defined($p) || !defined($$r)) { delete($P5::pos_of{$id}); return undef; }
+    my $n = length($$r);
+    if ($p < 0) { $p = $p + $n < 0 ? 0 : $p + $n; }
+    if ($p > $n) { $p = $n; }
+    $P5::pos_of{$id} = [$p, "" . $$r, 0];
+    return $p;
+}
+
+func undefined { my $f = shift; if ($P5::subs_code{$f}) { return $P5::subs_code{$f}->(@_); } my $c = core::caller(0); die(P5::at_line("Undefined subroutine &" . $f . " called", $c)); }
+
+# the functions of a package by name, for programs that make or look up
+# functions by name while they run
+our %subs_code;
+our %subs_mod;
+our %subs_dyn;
+our %subs_over;
+our %subs_isa;
+func subs { my $pk = shift; $P5::subs_mod{$pk} = 1; while (scalar(@_)) { my $n = shift; $P5::subs_code{$pk . "::" . $n} = shift; } }
+func subs_parents { my $pk = shift; push(@{$P5::subs_isa{$pk}}, @_); }
+
+# (the functions NAME of a package ask P5::override() before they run)
+func overridable { my $pk = shift; foreach my $n (@_) { $P5::subs_over{$pk . "::" . $n} = 1; } }
+
+func override($o, $n, $pk) {
+    if (!defined($o) || !$P5::subs_dyn{$n}) { return undef; }
+    my $k = ref($o) ne "" ? ref($o) : $o;
+    if ($P5::subs_dynset{$pk . "::" . $n}) { return $P5::subs_code{$pk . "::" . $n}; }
+    return P5::dyn_method($k, $n, $pk);
+}
+
+# the function NAME made while the program runs, for the class K; the one of
+# the class nearest to K
+our %subs_dynset;
+func dyn_method($k, $n, $below = "") {
+    my $best = "";
+    foreach my $p (@{$P5::subs_dyn{$n} // []}) {
+        if ($p ne $k && !(($k)->isa($p))) { next; }
+        if ($below ne "" && !(($p)->isa($below))) { next; }
+        if ($best eq "" || ($p)->isa($best)) { $best = $p; }
+    }
+    return $best eq "" ? undef : $P5::subs_code{$best . "::" . $n};
+}
+
+# *{"PACKAGE::NAME"} = VALUE
+func glob_set($f, $v) {
+    $f =~ s/^\*//;
+    $f =~ s/^(?:main)?::/main::/;
+    if ($f !~ /^(.*)::(\w+)$/) { die("Not converted from Perl: assigning to the glob " . $f . "\n"); }
+    my $pk = $1;
+    my $n = $2;
+    if (ref($v) ne "CODE") {
+        if ($n eq "ISA" && ref($v) eq "ARRAY") { P5::isa_add($pk, @{$v}); return $v; }
+        die("Not converted from Perl: making the variable " . $f . " another name of a variable\n");
+    }
+    if (!$P5::subs_dynset{$f} && !$P5::subs_over{$f}) {
+        if ($P5::subs_code{$f}) { die("Not converted from Perl: replacing the function " . $f . " while the program runs\n"); }
+    }
+    if (!$P5::subs_dynset{$f}) {
+        $P5::subs_dynset{$f} = 1;
+        push(@{$P5::subs_dyn{$n}}, $pk);
+        if (!$P5::subs_dynset{$pk}) { $P5::subs_dynset{$pk} = 1; if ($pk ne "main") { inherit($pk, "P5::Dynamic"); } }
+    }
+    $P5::subs_code{$f} = $v;
+    return $v;
+}
+
+func isa_add { my $pk = shift; foreach my $p (@_) { if (!scalar(grep { $_ eq $p } @{$P5::subs_isa{$pk} // []})) { inherit($pk, $p); push(@{$P5::subs_isa{$pk}}, $p); } } return 1; }
+
+# \&{"PACKAGE::NAME"}
+func code($f) {
+    if (ref($f) ne "") { return $f; }
+    if ($f !~ /::/) { $f = "main::" . $f; }
+    if ($P5::subs_code{$f}) { return $P5::subs_code{$f}; }
+    return func { if (!$P5::subs_code{$f}) { die("Undefined subroutine &" . $f . " called\n"); } return $P5::subs_code{$f}->(@_); };
+}
+
+func has_code($f) { if (!defined($f)) { return ""; } if (ref($f) ne "") { return 1; } if ($f !~ /::/) { $f = "main::" . $f; } return $P5::subs_code{$f} ? 1 : ""; }
+
+# ${"PACKAGE::NAME"}
+func sym_get($f) { $f =~ s/^(?:main)?::/main::/; return core::global_get($f =~ /::/ ? $f : "main::" . $f); }
+
+func sym_set($f, $v) { $f =~ s/^(?:main)?::/main::/; core::global_set($f =~ /::/ ? $f : "main::" . $f, $v); return $v; }
+
+# \@{"PACKAGE::NAME"}
+func sym_array($f) {
+    $f =~ s/^(?:main)?::/main::/;
+    if ($f =~ /^(.*)::ISA$/) { return [@{$P5::subs_isa{$1} // []}]; }
+    if ($f !~ /^(.*)::(\w+)$/) { $f = "main::" . $f; }
+    $f =~ /^(.*)::(\w+)$/;
+    my $k = $1 . "::\@" . $2;
+    if (!defined(core::global_get($k))) { core::global_set($k, []); }
+    return core::global_get($k);
+}
+
+func sym_hash($f) {
+    $f =~ s/^(?:main)?::/main::/;
+    if ($f !~ /::/) { $f = "main::" . $f; }
+    if ($f !~ /^(.*)::(\w+)$/) { die("Not converted from Perl: a symbol table (" . $f . ")\n"); }
+    my $k = $1 . "::%" . $2;
+    if (!defined(core::global_get($k))) { core::global_set($k, {}); }
+    return core::global_get($k);
+}
+
+# require of a module whose name is made while the program runs: it is there
+# when the program was built with it
+func load($m) {
+    my $n = "" . $m;
+    $n =~ s/\.pm$//;
+    $n =~ s/\//::/g;
+    if ($P5::subs_mod{$n}) { return 1; }
+    my $p = $n;
+    $p =~ s/::/\//g;
+    die("Can't locate " . $p . ".pm (it is not part of this program)\n");
+}
+
+package P5::Dynamic;
+func AUTOLOAD {
+    my $o = shift;
+    my $n = shift;
+    my $k = ref($o) ne "" ? ref($o) : $o;
+    my $f = P5::dyn_method($k, $n);
+    if (!$f) { die("Can't locate object method \"" . $n . "\" via package \"" . $k . "\"\n"); }
+    return $f->($o, @_);
+}
+package P5;
+
+func localeconv { return { decimal_point => "." }; }
+
+# (a Strada program is always in the C locale)
+func setlocale { my ($c, $l) = @_; return !defined($l) || $l eq "" || $l eq "C" || $l eq "POSIX" ? "C" : undef; }
+
+# a comparison as Perl prints it: 1 or nothing
+func truth($v) { return $v ? 1 : ""; }
+
+our $RS = "\n";
+
+our $NR = 0;
+
+our $CHILD = 0;
+
+our $LIST_SEP = " ";
+
+our $OFS;
+
+# has characters beyond one byte each
+func is_utf8($s) { return defined($s) && ref($s) eq "" && core::byte_length("" . $s) != length($s) ? 1 : ""; }
+
+# utf8::decode and the others change the variable they are given
+func utf8_decode($r) {
+    if (!defined($$r) || P5::is_utf8($$r)) { return ""; }
+    if ($$r !~ /[^\x00-\x7f]/) { return 1; }
+    my $t = core::pack("U0a*", $$r);
+    if (length($t) == length($$r)) { return ""; }
+    $$r = $t;
+    return 1;
+}
+
+func utf8_encode($r) { if (defined($$r)) { $$r = utf8::encode($$r); } return undef; }
+
+func utf8_upgrade($r) { return length($$r // ""); }
+
+func utf8_downgrade($r, $ok = 0) {
+    if (defined($$r) && $$r =~ /[^\x{00}-\x{ff}]/) { if ($ok) { return ""; } die(P5::at_line("Wide character in subroutine entry", core::caller(0))); }
+    return 1;
+}
+
+our %Config = (intsize => 4, ivsize => 8, uvsize => 8, nvsize => 8, ptrsize => 8, longsize => 8, doublesize => 8, byteorder => "12345678", path_sep => ":",
+    osname => "linux", archname => core::uname()->{"machine"} . "-linux", sh => "/bin/sh", d_fork => "define", d_symlink => "define", d_flock => "define", d_link => "define", d_readlink => "define", d_alarm => "define", d_truncate => "define", useperlio => "define", ivtype => "long", version => "5.38.2",
+    sig_name => "ZERO HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS");
+
+# print with $, and $\
+func print {
+    my $h = shift;
+    my $t = join($P5::OFS // "", @_) . ($P5::ORS_loop ? "" : $P5::ORS // "");
+    return print($h, $t) ? 1 : "";
+}
+
+our $ORS;
+our $ORS_loop;
+
+# one line with its line end, as Perl's <$fh>; undef at the end
+our %empty_read;
+func line($fh) {
+    if (blessed($fh)) { my $l = $fh->getline(); if (defined($l)) { $P5::NR++; } return $l; }
+    if (!defined($P5::RS)) {
+        if (!core::eof($fh)) { return P5::slurp($fh); }
+        # an empty file is "" once, then undef
+        my $id = "" . (0 + $fh);
+        if (core::tell($fh) != 0 || $P5::empty_read{$id}) { delete($P5::empty_read{$id}); return undef; }
+        $P5::empty_read{$id} = 1;
+        return "";
+    }
+    if (ref($P5::RS) ne "") { my $d = core::fread($fh, int(${$P5::RS})); return defined($d) && length($d) ? $d : undef; }
+    my $out = undef;
+    if ($P5::RS eq "\n") {
+        while (1) {
+            my $l = core::fgets($fh, 65536);
+            if (!defined($l)) { last; }
+            $out = defined($out) ? $out . $l : $l;
+            if (substr($l, -1) eq "\n") { last; }
+        }
+    } else {
+        my $para = $P5::RS eq "" ? 1 : 0;
+        my $end = $para ? "\n\n" : $P5::RS;
+        while (1) {
+            my $l = core::fread($fh, 1);
+            if (!defined($l) || $l eq "") { last; }
+            if ($para && !defined($out) && $l eq "\n") { next; }
+            $out = defined($out) ? $out . $l : $l;
+            if (length($out) >= length($end) && substr($out, -length($end)) eq $end) { last; }
+        }
+    }
+    if (defined($out)) { $P5::NR++; }
+    return $out;
+}
+
+# a text read as a "..." string: $1 and the simple escapes
+func fill_in($t, @m) {
+    my %esc = ("n" => "\n", "t" => "\t", "r" => "\r", "e" => "\x1b", "0" => "\0");
+    my $out = "";
+    while (length($t)) {
+        if ($t =~ /^([^\\\$]+)/s) { $out .= $1; $t = substr($t, length($1)); }
+        elsif ($t =~ /^(\$\{?(\d+)\}?)/) { $out .= $m[$2] // ""; $t = substr($t, length($1)); }
+        elsif ($t =~ /^\\(.)/s) { $out .= $esc{$1} // $1; $t = substr($t, 2); }
+        else { $out .= substr($t, 0, 1); $t = substr($t, 1); }
+    }
+    return $out;
+}
+
+# an END block inside a function: it runs when the function has been there
+our @end_code;
+func at_end($f) { unshift(@P5::end_code, $f); return 1; }
+END { foreach my $f (@P5::end_code) { $f->(); } }
+
+# handles that are read as UTF-8: open(..., "<:encoding(UTF-8)"), binmode
+our %u8fh;
+our %layer_count;
+func u8mark($fh, $on) {
+    if (ref($on) eq "" && $on !~ /^[01]?$/) {
+        # layers: 1 without any, 2 ("perlio") and up
+        my $k = "" . (0 + $fh);
+        if ($on eq ":pop") { my $n = scalar(@{[P5::layers($fh)]}); $P5::layer_count{$k} = $n > 1 ? $n - 1 : 1; $on = 0; }
+        else { delete $P5::layer_count{$k}; }
+        $on = $on =~ /utf-?8/i ? 1 : 0;
+    }
+    $P5::u8fh{"" . (0 + $fh)} = $on;
+    return 1;
+}
+
+# PerlIO::get_layers
+func layers($fh) {
+    my $n = $P5::layer_count{"" . (0 + $fh)};
+    if (defined($n)) { return $n > 1 ? ("unix", "perlio") : ("unix"); }
+    return $P5::u8fh{"" . (0 + $fh)} ? ("unix", "perlio", "encoding(utf-8-strict)", "utf8") : ("unix", "perlio");
+}
+
+# rx(TEXT, qr/PATTERN/) =~ /PATTERN/g: qr// dies when the pattern is not valid
+func rx($s, $re) { return $s; }
+
+# $s =~ $pattern: dies when the pattern is not valid
+func pattern($p) { return ref($p) eq "" ? qr/$p/ : $p; }
+
+# the pattern of split in a variable; " " keeps its special meaning
+func split_by($p) { return ref($p) eq "" && $p ne " " ? qr/$p/ : $p; }
+
+func u8text($fh, $s) { return defined($s) && $P5::u8fh{"" . (0 + $fh)} && $s =~ /[^\x00-\x7f]/ ? core::pack("U0a*", $s) : $s; }
+
+func u8line($fh) { return P5::u8text($fh, P5::line($fh)); }
+
+func u8lines($fh) { return map { P5::u8text($fh, $_) } P5::lines($fh); }
+
+func lines($fh) {
+    my @l;
+    while (defined(my $x = P5::line($fh))) { push(@l, $x); }
+    return @l;
+}
+
+# what is left of a file
+func slurp($fh) {
+    my $t = "";
+    while (1) {
+        my $d = core::fread($fh, 65536);
+        if (!defined($d) || $d eq "") { last; }
+        $t .= $d;
+    }
+    return $t;
+}
+
+func yes() { return 1 == 1; }
+
+func no() { return 1 == 0; }
+
+func trim($s) { $s =~ s/^\s+//; $s =~ s/\s+$//; return $s; }
+
+our $argv_fh;
+
+# Perl's <>: the files named on the command line, or the standard input
+func argv_line() {
+    while (1) {
+        if (!defined($P5::argv_fh)) {
+            if (!$P5::argv_begun) { $P5::argv_begun = 1; if (scalar(@ARGV) == 0) { $P5::argv_fh = STDIN; } }
+            if (!defined($P5::argv_fh)) {
+                if (scalar(@ARGV) == 0) { $P5::argv_begun = 0; return undef; }
+                my $f = shift(@ARGV);
+                $P5::argv_name = $f;
+                $P5::argv_fh = $f eq "-" ? STDIN : core::open($f, "r");
+                if (!defined($P5::argv_fh)) { P5::warn("Can't open " . $f . ": " . $!); next; }
+            }
+        }
+        my $l = P5::line($P5::argv_fh);
+        if (defined($l)) { return $l; }
+        $P5::argv_fh = undef;
+    }
+}
+
+our $argv_name = "-";
+
+our $argv_begun = 0;
+
+func argv_lines() { my @l; while (defined(my $x = P5::argv_line())) { push(@l, $x); } return @l; }
+
+func argv_eof() { return !defined($P5::argv_fh) || core::eof($P5::argv_fh) ? 1 : ""; }
+
+func glob($pat) {
+    my @out;
+    foreach my $p (split(" ", $pat)) {
+        my @l = core::glob($p);
+        if (scalar(@l) == 0 && $p !~ /[*?\[]/) { @l = ($p); }
+        push(@out, @l);
+    }
+    return @out;
+}
+
+func qx($cmd) {
+    core::flush(STDOUT);
+    my $h = core::popen($cmd, "r");
+    my $t = defined($h) ? P5::slurp($h) : "";
+    $P5::CHILD = defined($h) ? core::pclose($h) << 8 : -1;
+    if (wantarray()) { my @m = ($t =~ /[^\n]*\n|[^\n]+/g); return @m; }
+    return $t;
+}
+
+func system {
+    core::flush(STDOUT);
+    if (scalar(@_) == 1) { $P5::CHILD = core::system($_[0]); }
+    else { my @a = @_; $P5::CHILD = core::system_argv($a[0], \@a) << 8; }
+    return $P5::CHILD;
+}
+
+func exec {
+    core::flush(STDOUT);
+    if (scalar(@_) == 1) { return core::exec($_[0]) == 0 ? 1 : 0; }
+    my @a = @_;
+    core::exec_argv($a[0], \@a);
+    return 0;
+}
+
+func wait() { return core::wait(); }
+
+func waitpid($pid, $flags = 0) {
+    my $st = core::waitpid($pid, $flags);
+    if (!defined($st)) { return 0; }
+    if ($st == -1) { return -1; }
+    $P5::CHILD = $st;
+    return $pid;
+}
+
+our %SIGNO = (HUP => 1, INT => 2, QUIT => 3, KILL => 9, USR1 => 10, SEGV => 11, USR2 => 12, PIPE => 13, ALRM => 14, TERM => 15, CHLD => 17, CONT => 18, STOP => 19, ZERO => 0);
+func kill {
+    my $s = shift;
+    $s =~ s/^SIG//;
+    if (exists($SIGNO{$s})) { $s = $SIGNO{$s}; }
+    my $n = 0;
+    foreach my $p (@_) { if (core::kill($p, $s) == 0) { $n++; } }
+    return $n;
+}
+
+func sleep($s) { if ($s == int($s)) { core::sleep(int($s)); } else { core::usleep(int($s * 1000000)); } return int($s); }
+
+func time_list($t) { return ($t->{"sec"}, $t->{"min"}, $t->{"hour"}, $t->{"mday"}, $t->{"mon"}, $t->{"year"}, $t->{"wday"}, $t->{"yday"}, $t->{"isdst"}); }
+
+func time_text($t) {
+    my @d = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat");
+    my @m = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+    return sprintf("%s %s %2d %02d:%02d:%02d %d", $d[$t->{"wday"}], $m[$t->{"mon"}], $t->{"mday"}, $t->{"hour"}, $t->{"min"}, $t->{"sec"}, $t->{"year"} + 1900);
+}
+
+func localtime($t = undef) {
+    my $h = core::localtime(int($t // core::time()));
+    if (wantarray()) { return P5::time_list($h); }
+    return P5::time_text($h);
+}
+
+func gmtime($t = undef) {
+    my $h = core::gmtime(int($t // core::time()));
+    if (wantarray()) { return P5::time_list($h); }
+    return P5::time_text($h);
+}
+
+func ctime($t) { return P5::time_text(core::localtime(int($t))) . "\n"; }
+
+func mktime($sec, $min, $hour, $mday, $mon, $year, $wday = 0, $yday = 0, $isdst = -1) {
+    my %p = (sec => $sec, min => $min, hour => $hour, mday => $mday, mon => $mon, year => $year);
+    return core::mktime(\%p);
+}
+
+func strftime($fmt, $sec, $min, $hour, $mday, $mon, $year, $wday = 0, $yday = 0, $isdst = -1) {
+    return core::strftime($fmt, core::localtime(P5::mktime($sec, $min, $hour, $mday, $mon, $year)));
+}
+
+our $started = core::time();
+func start_time() { return $started; }
+
+func times() { my $t = core::times(); my $k = $t->{"ticks"} || 100; return ($t->{"utime"} / $k, $t->{"stime"} / $k, $t->{"cutime"} / $k, $t->{"cstime"} / $k); }
+
+func gettimeofday() { my $t = core::gettimeofday(); if (wantarray()) { return ($t->{"sec"}, $t->{"usec"}); } return $t->{"sec"} + $t->{"usec"} / 1000000; }
+
+func tv_interval($a, $b = undef) { if (!defined($b)) { $b = [P5::gettimeofday()]; } return ($b->[0] - $a->[0]) + ($b->[1] - $a->[1]) / 1000000; }
+
+func osname() { return lc(core::uname()->{"sysname"}); }
+
+func stat_list($s) {
+    if (!defined($s)) { return (); }
+    return ($s->{"dev"}, $s->{"ino"}, $s->{"mode"}, $s->{"nlink"}, $s->{"uid"}, $s->{"gid"}, $s->{"rdev"}, $s->{"size"}, $s->{"atime"}, $s->{"mtime"}, $s->{"ctime"}, $s->{"blksize"}, $s->{"blocks"});
+}
+
+our $last_file;
+func stat($f) { $P5::last_file = $f; my $s = ref($f) eq "" && typeof($f) eq "str" ? core::stat($f) : core::stat("/dev/fd/" . core::fileno($f)); return P5::stat_list($s); }
+
+func lstat($f) { $P5::last_file = $f; return P5::stat_list(core::lstat($f)); }
+
+# -X FILE and -X _
+func ft {
+    my ($op, @f) = @_;
+    if (scalar(@f)) { $P5::last_file = $f[0]; }
+    my $f = $P5::last_file;
+    if (!defined($f)) { return ""; }
+    if ($op eq "e") { return -e $f; }
+    if ($op eq "f") { return -f $f; }
+    if ($op eq "d") { return -d $f; }
+    if ($op eq "l") { return -l $f; }
+    if ($op eq "r") { return -r $f; }
+    if ($op eq "w") { return -w $f; }
+    if ($op eq "x") { return -x $f; }
+    if ($op eq "s") { return -s $f; }
+    if ($op eq "z") { return -z $f; }
+    if ($op eq "M" || $op eq "A" || $op eq "C") { return P5::file_age($op, $f); }
+    return P5::file_test($op, $f);
+}
+
+func closedir($d) { return P5::truth(core::closedir($d) == 0); }
+
+func rewinddir($d) { return P5::truth(core::rewinddir($d) == 0); }
+
+func fileno($h) { my $n = blessed($h) ? $h->fileno() : core::fileno($h); return defined($n) && $n >= 0 ? $n : undef; }
+
+func file_age($op, $f) {
+    my $s = core::stat($f);
+    if (!defined($s)) { return undef; }
+    return (P5::start_time() - $s->{$op eq "M" ? "mtime" : $op eq "A" ? "atime" : "ctime"}) / 86400;
+}
+
+func file_test($op, $f) {
+    my $s = core::stat($f);
+    if (!defined($s)) { return undef; }
+    my $m = $s->{"mode"};
+    my $k = $m & 0170000;
+    if ($op eq "p") { return P5::truth($k == 0010000); }
+    if ($op eq "S") { return P5::truth($k == 0140000); }
+    if ($op eq "b") { return P5::truth($k == 0060000); }
+    if ($op eq "c") { return P5::truth($k == 0020000); }
+    if ($op eq "u") { return P5::truth(($m & 04000) != 0); }
+    if ($op eq "g") { return P5::truth(($m & 02000) != 0); }
+    if ($op eq "k") { return P5::truth(($m & 01000) != 0); }
+    if ($op eq "o" || $op eq "O") { return P5::truth($s->{"uid"} == core::geteuid()); }
+    if ($op eq "R") { return -r $f; }
+    if ($op eq "W") { return -w $f; }
+    if ($op eq "X") { return -x $f; }
+    # -T / -B: text when there is no NUL byte at the start
+    my $h = core::open($f, "r");
+    my $d = defined($h) ? core::fread($h, 512) : "";
+    my $bin = index($d // "", "\0") >= 0 ? 1 : 0;
+    return P5::truth($op eq "B" ? $bin : !$bin);
+}
+
+func unlink { my $n = 0; foreach my $f (@_) { if (core::unlink($f) == 0) { $n++; } } return $n; }
+
+func mkdir($d, $mode = 0777) { return P5::truth(core::mkdir($d, $mode) == 0); }
+
+func rmdir($d) { return P5::truth(core::rmdir($d) == 0); }
+
+func rename($a, $b) { return P5::truth(core::rename($a, $b) == 0); }
+
+func chdir($d) { return P5::truth(core::chdir($d) == 0); }
+
+func chmod { my $m = shift; my $n = 0; foreach my $f (@_) { if (core::chmod($f, $m) == 0) { $n++; } } return $n; }
+
+func chown { my $u = shift; my $g = shift; my $n = 0; foreach my $f (@_) { if (core::chown($f, $u, $g) == 0) { $n++; } } return $n; }
+
+func utime { my $a = shift // core::time(); my $m = shift // core::time(); my $n = 0; foreach my $f (@_) { if (core::utime($f, int($a), int($m)) == 0) { $n++; } } return $n; }
+
+func symlink($a, $b) { return P5::truth(core::symlink($a, $b) == 0); }
+
+func link($a, $b) { return P5::truth(core::link($a, $b) == 0); }
+
+func readdir_all($d) { my @l; while (defined(my $x = core::readdir_next($d))) { push(@l, $x); } return @l; }
+
+func seek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 0); }
+
+func sysseek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 0); }
+
+func truncate($f, $len) {
+    if (ref($f) eq "" && typeof($f) eq "str") { return P5::truth(core::truncate($f, $len) == 0); }
+    core::flush($f);
+    return P5::truth(core::ftruncate(core::fileno($f), $len) == 0);
+}
+
+func flock($fh, $op) { return P5::truth(core::flock(core::fileno($fh), $op) == 0); }
+
+func read($fh, $buf, $n, $off = 0) {
+    my $d = core::fread($fh, $n) // "";
+    if ($off) { ${$buf} = substr(${$buf} // "", 0, $off) . $d; } else { ${$buf} = $d; }
+    return length($d);
+}
+
+func sysread($fh, $buf, $n, $off = 0) {
+    my $d = core::read_fd(core::fileno($fh), $n) // "";
+    if ($off) { ${$buf} = substr(${$buf} // "", 0, $off) . $d; } else { ${$buf} = $d; }
+    return length($d);
+}
+
+func syswrite($fh, $d, $n = undef, $off = 0) {
+    core::flush($fh);
+    return core::write_fd(core::fileno($fh), defined($n) ? substr($d, $off, $n) : $d);
+}
+
+func sysopen($path, $flags, $perm = 0666) {
+    my $w = $flags & 3;
+    if (($flags & 0200) && (-e $path)) { return undef; }
+    if (!($flags & 0100) && !(-e $path)) { return undef; }
+    if (!(-e $path)) { my $fd = core::open_fd($path, "w", $perm); if ($fd < 0) { return undef; } core::close_fd($fd); }
+    return core::open($path, $w == 0 ? "r" : ($flags & 02000) ? "a" : ($flags & 01000) ? ($w == 1 ? "w" : "w+") : "r+");
+}
+
+func getc($fh = STDIN) { my $d = core::fread($fh, 1); return defined($d) && $d ne "" ? $d : undef; }
+
+func shell_word($s) { $s =~ s/'/'\\''/g; return "'" . $s . "'"; }
+
+func popen {
+    my $mode = shift;
+    core::flush(STDOUT);
+    my $cmd = scalar(@_) == 1 ? $_[0] : join(" ", map { P5::shell_word($_) } @_);
+    return core::popen($cmd, $mode eq "-|" ? "r" : "w");
+}
+
+# open(FH, "MODE and path in one text")
+func open2($s) {
+    $s =~ s/^\s+|\s+$//g;
+    if ($s =~ /^\|\s*(.*)$/s) { return P5::popen("|-", $1); }
+    if ($s =~ /^(.*?)\s*\|$/s) { return P5::popen("-|", $1); }
+    if ($s =~ /^(\+?[<>]{1,2})(&?=?)\s*(.*)$/s) { my $m = $1; my $d = $2; my $p = $3; return $d eq "" ? core::open($p, $m) : P5::open3($m . $d, $p); }
+    if ($s eq "-") { return STDIN; }
+    return core::open($s, "<");
+}
+
+# open(FH, $mode, PATH) with a mode only the program knows, or a duplicate
+func open3 {
+    my ($mode, $p, @more) = @_;
+    $mode =~ s/^\s+//;
+    if ($mode =~ /^(-\||\|-)/) { return P5::popen($1, $p, @more); }
+    if ($mode =~ /^(\+?[<>]{1,2})&=?/) {
+        my $w = substr($1, 0, 1) eq "<" ? 0 : 1;
+        my $fd = $p =~ /^\d+$/ ? $p : $p eq "STDOUT" ? 1 : $p eq "STDERR" ? 2 : $p eq "STDIN" ? 0 : core::fileno($p);
+        if ($w) { core::flush(STDOUT); }
+        my $n = core::dup($fd);
+        if ($n < 0) { return undef; }
+        return $w ? core::fdopen_write($n) : core::fdopen_read($n);
+    }
+    $mode =~ /^(\+?[<>]{1,2})/;
+    return core::open($p, $1 // "<");
+}
+
+func close($fh) { my $st = core::close($fh); $P5::CHILD = $st == 0 ? 0 : $st; return $st == 0 ? 1 : ""; }
+
+# a method on a file handle; objects (sockets) have their own
+func io {
+    my $h = shift;
+    my $m = shift;
+    if (blessed($h)) { return $h->$m(@_); }
+    if ($m eq "print") { print($h, @_); return 1; }
+    if ($m eq "say") { print($h, @_, "\n"); return 1; }
+    if ($m eq "printf") { my $f = shift; print($h, sprintf($f, @_)); return 1; }
+    if ($m eq "close") { return core::close($h) == 0 ? 1 : ""; }
+    if ($m eq "getline") { return P5::u8line($h); }
+    if ($m eq "getlines") { return P5::u8lines($h); }
+    if ($m eq "autoflush") { core::autoflush($h, scalar(@_) ? $_[0] : 1); return 1; }
+    if ($m eq "flush") { return core::flush($h); }
+    if ($m eq "eof") { return core::eof($h); }
+    if ($m eq "fileno") { return core::fileno($h); }
+    if ($m eq "opened") { return core::fileno($h) >= 0 ? 1 : ""; }
+    return 1;
+}
+
+package P5::File;
+func new {
+    my ($c, $path, $mode, $perm) = @_;
+    my %m = ("r" => "<", "w" => ">", "a" => ">>", "r+" => "+<", "w+" => "+>");
+    if (!defined($path)) { return undef; }
+    if (!defined($mode)) { return P5::open2($path); }
+    $mode =~ s/:.*//;
+    return core::open($path, $m{$mode} // $mode);
+}
+func new_tmpfile { return core::tmpfile(); }
+package P5;
+
+func temp_fh($h) { return defined($h) && defined(blessed($h)) && $h->isa("File::Temp") ? $h->{"fh"} : $h; }
+
+# Perl's can() gives the method as a code reference
+func can($o, $m) {
+    if (!defined($o) || (ref($o) ne "" && !defined(blessed($o))) || $o eq "") { return undef; }
+    my $d = P5::dyn_method(ref($o) ne "" ? ref($o) : $o, $m);
+    if ($d) { return $d; }
+    if (!$o->can($m)) { if ($m =~ /^\w+$/ && $o->can($m . "_") && $m =~ /^(?:bool|str|int|num|scalar|array|hash|void|dynamic|char|byte|float|double|q|qq|qw|qr|m|s|y|tr)$/) { $m .= "_"; } else { return undef; } }
+    return func { my $x = shift; return $x->$m(@_); };
+}
+
+func caller_info($n) {
+    # (calls that the P5 module passes on are not the program's)
+    my $lv = 1;
+    my $in = core::caller($lv);
+    while ($n > 0 && defined($in)) { $lv++; $in = core::caller($lv); if (defined($in) && ($in->{"function"} // "") !~ /^P5::(?:Dynamic|dyn_|call|eval)/) { $n--; } }
+    my $at = core::caller($lv + 1);
+    while (defined($at) && ($at->{"function"} // "") =~ /^P5::Dynamic::/) { $lv++; $at = core::caller($lv + 1); }
+    if (!defined($at) || !defined($at->{"function"}) || $at->{"function"} eq "") { return (); }
+    my $f = $at->{"function"};
+    my $s = $in->{"function"};
+    my $p = $f =~ /^(.*)::\w+$/ ? $1 : "main";
+    return ($p, $at->{"file"}, $at->{"line"}, $s =~ /::/ ? $s : "main::" . $s);
+}
+
+func caller($n) { my @l = P5::caller_info($n); if (wantarray()) { return @l; } return $l[0]; }
+
+func caller0() { my @l = P5::caller_info(0); if (wantarray()) { return @l[0 .. (scalar(@l) < 3 ? scalar(@l) : 3) - 1]; } return $l[0]; }
+
+# $#a = N
+func set_last($a, $n) {
+    if ($n + 1 < scalar(@{$a})) { splice(@{$a}, $n + 1); }
+    while (scalar(@{$a}) < $n + 1) { push(@{$a}, undef); }
+    return $n;
+}
+
+func local_env($k, $v) { return core::setenv($k, $v); }
+
+our %flips;
+func flip($id, $three, $from, $to) {
+    my $n = $flips{$id} // 0;
+    if ($n == 0) {
+        if (!$from->()) { return ""; }
+        $n = 1;
+        if (!$three && $to->()) { $flips{$id} = 0; return "1E0"; }
+        $flips{$id} = $n;
+        return $n;
+    }
+    $n++;
+    if ($to->()) { $flips{$id} = 0; return $n . "E0"; }
+    $flips{$id} = $n;
+    return $n;
+}
+
+func chop($r) { my $s = ${$r} // ""; my $c = $s eq "" ? "" : substr($s, -1); if ($s ne "") { ${$r} = substr($s, 0, length($s) - 1); } return $c; }
+
+func chomp($r) { my $s = ${$r}; if (!defined($s) || substr($s, -1) ne "\n") { return 0; } ${$r} = substr($s, 0, length($s) - 1); return 1; }
+
+func smartmatch($a, $b) {
+    if (!defined($b)) { return P5::truth(!defined($a)); }
+    if (ref($b) eq "ARRAY") {
+        if (ref($a) eq "ARRAY") {
+            if (scalar(@{$a}) != scalar(@{$b})) { return ""; }
+            for (my $i = 0; $i < scalar(@{$a}); $i++) { if (!P5::smartmatch($a->[$i], $b->[$i])) { return ""; } }
+            return 1;
+        }
+        foreach my $x (@{$b}) { if (P5::smartmatch($a, $x)) { return 1; } }
+        return "";
+    }
+    if (ref($b) eq "HASH") {
+        if (ref($a) eq "ARRAY") { foreach my $x (@{$a}) { if (exists($b->{$x})) { return 1; } } return ""; }
+        if (ref($a) eq "HASH") { return P5::truth(join("\0", sort(keys(%{$a}))) eq join("\0", sort(keys(%{$b})))); }
+        return P5::truth(exists($b->{$a}));
+    }
+    if (ref($b) eq "CODE") { return $b->($a); }
+    if (ref($b) eq "Regexp") {
+        if (ref($a) eq "ARRAY") { foreach my $x (@{$a}) { if ($x =~ $b) { return 1; } } return ""; }
+        return P5::truth($a =~ $b);
+    }
+    if (ref($a) eq "ARRAY" || ref($a) eq "HASH") { return P5::smartmatch($b, $a); }
+    if (!defined($a)) { return ""; }
+    if (typeof($b) ne "str" || (P5::looks_like_number($b) && typeof($a) ne "str")) { return P5::truth($a == $b); }
+    return P5::truth($a eq $b);
+}
+
+func looks_like_number($v) {
+    if (!defined($v)) { return ""; }
+    if (ref($v) ne "") { return ""; }
+    return P5::truth($v =~ /^\s*[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|0[xX][0-9a-fA-F]+(?!.)|Inf(?:inity)?|NaN)\s*$/i && $v !~ /^\s*[-+]?0[xX]/);
+}
+
+func refaddr($r) { return core::refaddr($r); }
+
+func readonly($v) { return 0; }
+
+func dualvar($n, $s) { return $s; }
+
+# a file handle is a GLOB
+func ref($x) { return typeof($x) eq "filehandle" ? "GLOB" : ref($x); }
+
+# ref \$x
+func ref_slot($x) { return typeof($x) eq "filehandle" ? "GLOB" : ref($x) ne "" ? "REF" : "SCALAR"; }
+
+func openhandle($h) { return defined($h) && core::fileno($h) >= 0 ? $h : undef; }
+
+func unweaken($r) { return $r; }
+
+func first { my $f = shift; foreach (@_) { if ($f->($_)) { return $_; } } return undef; }
+
+func any { my $f = shift; foreach (@_) { if ($f->($_)) { return 1; } } return ""; }
+
+func all { my $f = shift; foreach (@_) { if (!$f->($_)) { return ""; } } return 1; }
+
+func none { my $f = shift; foreach (@_) { if ($f->($_)) { return ""; } } return 1; }
+
+func notall { my $f = shift; foreach (@_) { if (!$f->($_)) { return 1; } } return ""; }
+
+func reduce { my $f = shift; if (scalar(@_) == 0) { return undef; } my $r = shift; foreach my $x (@_) { $r = $f->($r, $x); } return $r; }
+
+func reductions { my $f = shift; if (scalar(@_) == 0) { return (); } my $r = shift; my @o = ($r); foreach my $x (@_) { $r = $f->($r, $x); push(@o, $r); } return @o; }
+
+func sum { if (scalar(@_) == 0) { return undef; } my $t = 0; foreach my $x (@_) { $t += $x; } return $t; }
+
+func sum0 { my $t = 0; foreach my $x (@_) { $t += $x; } return $t; }
+
+func product { my $t = 1; foreach my $x (@_) { $t *= $x; } return $t; }
+
+func min { my $r = $_[0]; foreach my $x (@_) { if ($x < $r) { $r = $x; } } return defined($r) ? $r + 0 : undef; }
+
+func max { my $r = $_[0]; foreach my $x (@_) { if ($x > $r) { $r = $x; } } return defined($r) ? $r + 0 : undef; }
+
+func minstr { my $r = $_[0]; foreach my $x (@_) { if ($x lt $r) { $r = $x; } } return $r; }
+
+func maxstr { my $r = $_[0]; foreach my $x (@_) { if ($x gt $r) { $r = $x; } } return $r; }
+
+func shuffle { my @a = @_; for (my $i = scalar(@a) - 1; $i > 0; $i--) { my $j = int(math::rand() * ($i + 1)); my $t = $a[$i]; $a[$i] = $a[$j]; $a[$j] = $t; } return @a; }
+
+func uniq { my %s; my @o; foreach my $x (@_) { my $k = defined($x) ? "v" . $x : "u"; if (!$s{$k}) { $s{$k} = 1; push(@o, $x); } } return @o; }
+
+func uniqstr { return P5::uniq(@_); }
+
+func uniqnum { my %s; my @o; foreach my $x (@_) { my $k = "" . (($x // 0) + 0); if (!$s{$k}) { $s{$k} = 1; push(@o, $x); } } return @o; }
+
+func uniqint { my @l = map { int($_) } @_; return P5::uniqnum(@l); }
+
+func pairs { my @o; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); push(@o, [$k, $v]); } return @o; }
+
+func unpairs { return map { @{$_}[0, 1] } @_; }
+
+func pairkeys { my @o; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); push(@o, $k); } return @o; }
+
+func pairvalues { my @o; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); push(@o, $v); } return @o; }
+
+func pairmap { my $f = shift; my @o; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); push(@o, $f->($k, $v)); } return @o; }
+
+func pairgrep { my $f = shift; my @o; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); if ($f->($k, $v)) { push(@o, $k, $v); } } return @o; }
+
+func pairfirst { my $f = shift; my @l = @_; while (scalar(@l)) { my ($k, $v) = splice(@l, 0, 2); if ($f->($k, $v)) { return ($k, $v); } } return (); }
+
+func head { my $n = shift; my $c = scalar(@_); my $e = $n < 0 ? $c + $n : ($n < $c ? $n : $c); return $e > 0 ? @_[0 .. $e - 1] : (); }
+
+func tail { my $n = shift; my $c = scalar(@_); my $s = $n < 0 ? -$n : ($n < $c ? $c - $n : 0); return $s < $c ? @_[$s .. $c - 1] : (); }
+
+func getpw_list($p) { if (!defined($p)) { return (); } return ($p->{"name"}, $p->{"passwd"}, $p->{"uid"}, $p->{"gid"}, "", "", $p->{"gecos"}, $p->{"dir"}, $p->{"shell"}); }
+
+func getpwnam($n) { my $p = core::getpwnam($n); if (wantarray()) { return P5::getpw_list($p); } return defined($p) ? $p->{"uid"} : undef; }
+
+func getpwuid($n) { my $p = core::getpwuid($n); if (wantarray()) { return P5::getpw_list($p); } return defined($p) ? $p->{"name"} : undef; }
+
+func getgrnam($n) { my $p = core::getgrnam($n); if (wantarray()) { return defined($p) ? ($p->{"name"}, $p->{"passwd"}, $p->{"gid"}, join(" ", @{$p->{"members"}})) : (); } return defined($p) ? $p->{"gid"} : undef; }
+
+func getgrgid($n) { my $p = core::getgrgid($n); if (wantarray()) { return defined($p) ? ($p->{"name"}, $p->{"passwd"}, $p->{"gid"}, join(" ", @{$p->{"members"}})) : (); } return defined($p) ? $p->{"name"} : undef; }
+
+# overload::StrVal
+func strval($r) {
+    if (ref($r) eq "") { return "" . $r; }
+    my $a = sprintf("%s(0x%x)", reftype($r), P5::refaddr($r));
+    return defined(blessed($r)) ? ref($r) . "=" . $a : $a;
+}
+
+func overloaded($o, $op = "") { return defined($o) && defined(blessed($o)) && "" . $o ne P5::strval($o) ? 1 : ""; }
+
+# (a comparison gives an ordinary 1 or 0 in Strada)
+func is_bool($v = undef) { return ""; }
+
+func created_as_number($v) { return defined($v) && ref($v) eq "" && (typeof($v) eq "int" || typeof($v) eq "num") ? 1 : ""; }
+
+func created_as_string($v) { return defined($v) && ref($v) eq "" && typeof($v) eq "str" ? 1 : ""; }
+
+func fc($s) { return lc($s); }
+
+func strtol($s, $base = 10) {
+    my $n = 0;
+    my $neg = $s =~ s/^\s*-// ? 1 : 0;
+    $s =~ s/^\s*\+?//;
+    if ($base == 16) { $s =~ s/^0[xX]//; }
+    my $used = 0;
+    foreach my $c (split(//, lc($s))) {
+        my $d = index("0123456789abcdefghijklmnopqrstuvwxyz", $c);
+        if ($d < 0 || $d >= $base) { last; }
+        $n = $n * $base + $d;
+        $used++;
+    }
+    if ($neg) { $n = -$n; }
+    if (wantarray()) { return ($n, length($s) - $used); }
+    return $n;
+}
+
+func strtod($s) { $s =~ /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)?/; my $u = length($&); my $v = ($1 // 0) + 0; if (wantarray()) { return ($v, length($s) - $u); } return $v; }
+
+func isspace($s) { return P5::truth($s =~ /^\s+$/); }
+
+func isdigit($s) { return P5::truth($s =~ /^\d+$/); }
+
+func isalpha($s) { return P5::truth($s =~ /^[A-Za-z]+$/); }
+
+func ispunct($s) { return P5::truth($s =~ /^[[:punct:]]+$/); }
+
+func INT_MAX64() { return 9223372036854775807; }
+
+func INT_MIN64() { return -9223372036854775807 - 1; }
+
+func INT_MAX() { return 2147483647; }
+
+func INT_MIN() { return -2147483648; }
+
+func UINT_MAX() { return 4294967295; }
+
+func DBL_MAX() { return 1.7976931348623157e308; }
+
+func DBL_MIN() { return 2.2250738585072014e-308; }
+
+func DBL_EPSILON() { return 2.220446049250313e-16; }
+
+func FLT_MAX() { return 3.40282346638528859812e+38; }
+
+func EXIT_SUCCESS() { return 0; }
+
+func EXIT_FAILURE() { return 1; }
+
+func encode_json($d) { return P5::JSON->new()->encode($d); }
+
+func decode_json($t) { return JSON::PS::decode($t); }
+
+use JSON::PS;
+package P5::JSON;
+func new { return bless({ canonical => 0, pretty => 0 }, "P5::JSON"); }
+func canonical { my ($s, $v) = @_; $s->{"canonical"} = $v // 1; return $s; }
+func pretty { my ($s, $v) = @_; $s->{"pretty"} = $v // 1; return $s; }
+func indent { my ($s, $v) = @_; $s->{"pretty"} = $v // 1; return $s; }
+func utf8 { return $_[0]; }
+func ascii { return $_[0]; }
+func latin1 { return $_[0]; }
+func relaxed { return $_[0]; }
+func space_before { return $_[0]; }
+func space_after { return $_[0]; }
+func allow_nonref { return $_[0]; }
+func allow_unknown { return $_[0]; }
+func allow_blessed { my ($s, $v) = @_; $s->{"blessed"} = $v // 1; return $s; }
+func convert_blessed { my ($s, $v) = @_; $s->{"convert"} = $v // 1; return $s; }
+func true { return JSON::PS::decode("true"); }
+func false { return JSON::PS::decode("false"); }
+func decode { my ($s, $t) = @_; return JSON::PS::decode($t); }
+func encode {
+    my ($s, $d) = @_;
+    if ($s->{"pretty"}) { return P5::JSON::layout($s, $d, 0) . "\n"; }
+    return JSON::PS::encode_opts($d, { canonical => $s->{"canonical"}, allow_blessed => $s->{"blessed"} // 0, convert_blessed => $s->{"convert"} // 0 });
+}
+func layout($s, $d, $n) {
+    my $in = "   " x ($n + 1);
+    my $end = "\n" . ("   " x $n);
+    if (ref($d) eq "ARRAY") {
+        if (scalar(@{$d}) == 0) { return "[]"; }
+        return "[\n" . join(",\n", map { $in . P5::JSON::layout($s, $_, $n + 1) } @{$d}) . $end . "]";
+    }
+    if (ref($d) eq "HASH") {
+        my @k = keys(%{$d});
+        if (scalar(@k) == 0) { return "{}"; }
+        if ($s->{"canonical"}) { @k = sort(@k); }
+        return "{\n" . join(",\n", map { $in . JSON::PS::encode($_) . " : " . P5::JSON::layout($s, $d->{$_}, $n + 1) } @k) . $end . "}";
+    }
+    return JSON::PS::encode_opts($d, { canonical => 1, allow_blessed => $s->{"blessed"} // 0, convert_blessed => $s->{"convert"} // 0 });
+}
+package P5;

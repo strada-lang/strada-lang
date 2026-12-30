@@ -1,0 +1,20 @@
+# File::Temp's objects: a name as text, a handle for print and close
+package P5::Temp;
+use File::Temp;
+use P5;
+extends File::Temp;
+use overload "\"\"" => "filename", "fallback" => 1;
+func new { my $c = shift; if (scalar(@_) % 2) { unshift(@_, "TEMPLATE"); } return bless(File::Temp::new(@_), "P5::Temp"); }
+func newdir { my $c = shift; return bless(File::Temp::newdir(@_), "P5::Temp"); }
+func filename { return $_[0]->{"filename"} // $_[0]->{"dirname"}; }
+func print { my $o = shift; print($o->{"fh"}, join("", @_)); return 1; }
+func printf { my $o = shift; my $f = shift; print($o->{"fh"}, sprintf($f, @_)); return 1; }
+func say { my $o = shift; say($o->{"fh"}, join("", @_)); return 1; }
+func close { my $h = $_[0]->{"fh"}; return defined($h) ? core::close($h) : 0; }
+func getline { return P5::line($_[0]->{"fh"}); }
+func getlines { return P5::lines($_[0]->{"fh"}); }
+func fileno { return core::fileno($_[0]->{"fh"}); }
+func flush { core::flush($_[0]->{"fh"}); return 1; }
+func autoflush { core::autoflush($_[0]->{"fh"}, 1); return 1; }
+func binmode { return 1; }
+func seek { return core::seek($_[0]->{"fh"}, $_[1], $_[2]) == 0 ? 1 : 0; }

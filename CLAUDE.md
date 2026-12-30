@@ -6088,6 +6088,16 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `t_phase5_vm_eval_jit` guessed it from `/tmp` and failed when another JIT test
   ran beside it.
 
+- **`<$fh>` removes the newline, on purpose** (the user's decision,
+  2026-12-30, after weighing Perl's behaviour): do not change it to follow Perl.
+  `docs/KNOWN_ISSUES.md` lists what differs.
+- **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
+  request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
+  line ends). It is what perl2strada's output calls, so that converted programs
+  carry no helper code: a new helper of the converter goes here, and one that is
+  removed or changed breaks programs converted earlier. Test:
+  `t/perl_modules_test/p5_perl_behaviour`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

@@ -1,0 +1,19 @@
+one\n|two\r\n|\n|0\n|last
+undef
+5|5
+one\ntwo\r\n\n0\nlast
+undef
+a\nb\n\n|c\n
+o|ne\ntwo|\r\n\n0\nlast
+undef|plain\n
+5|
+1|2|3
+7
+2
+4
+undef
+1|x\r
+c|ab
+6|2
+1|1|abc
+--- stderr ---

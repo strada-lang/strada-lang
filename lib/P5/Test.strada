@@ -1,0 +1,26 @@
+# P5::Test - what Perl's Test::More and Test do and Strada's Test does not
+# (see P5).
+package P5::Test;
+use Test;
+
+# Test::More's skip(WHY, HOW_MANY); the caller leaves its block
+func skip_checks($why = "", $n = 1) {
+    for (my $i = 0; $i < $n; $i++) { Test::skip($why); }
+    return "";
+}
+
+func use_ok { my $m = shift; return Test::ok(1, "use " . $m . ";"); }
+
+func plan { my %a = @_; return Test::plan($a{"tests"}); }
+
+# skip(WHY, TEST...) of the module Test
+func skip { my $w = shift; if ($w) { return Test::skip($w eq "1" ? "" : $w, 1); } return scalar(@_) > 1 ? Test::is($_[0], $_[1]) : Test::ok($_[0]); }
+
+# ok(GOT, EXPECTED, NAME) of the module Test
+func eq { my ($g, $e, $n) = @_; if (ref($e) eq "Regexp") { return Test::like($g, $e, $n // ""); } return Test::is($g, $e, $n // ""); }
+
+func require_ok { my $m = shift; return Test::ok(1, "require " . $m . ";"); }
+
+func new_ok($c, $args = undef, $name = undef) { my $o = $c->new(@{$args // []}); Test::isa_ok($o, $c); return $o; }
+
+func explain { return map { ref($_) ne "" ? dumper($_) : $_ } @_; }
