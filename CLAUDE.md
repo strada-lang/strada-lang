@@ -6218,6 +6218,13 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 - `(?u:..)`, `(?^u:..)`, `(?d:..)` in patterns compile (`drop_charset_flags`, only
   after PCRE2 has refused the pattern). Test `regex_charset_flags`.
 - `print ++$n` parses. `List::MoreUtils` sets `$_` for its closures too.
+- **A match that runs into PCRE2's step limit throws (2026-12-30, the user's
+  decision)**: it was "no match" (`RX_GAVE_UP` in the runtime, after everything the
+  function owns is released; `strada_regex_is_limit`). The VM's C code must not
+  be jumped out of: it calls the runtime between `VM_RX_RT_BEGIN` and `VM_RX_RT_END`
+  and sets `pending_exc`; whoever calls a match function there checks it. A new
+  `pcre2_match` needs the same. Tests `regex_step_limit_is_an_error`,
+  `regex_step_limit_uncaught`, leak test `test_regex_step_limit`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

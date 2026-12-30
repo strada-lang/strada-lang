@@ -1065,6 +1065,10 @@ Changing a variable that holds one (`.=`, `x=`, a `s///` that matches, a
 that removes nothing, a `s///` that does not match and the counting form
 `tr/a//` leave it a regex object (as Perl).
 
+A match that needs more than 10 million backtracking steps (a repeat inside a
+repeat, `(a+)+`) throws "Regular expression gave up: ..."; write the pattern
+without the inner repeat.
+
 ### Perl forms (2026-12)
 
 ```strada

@@ -1,0 +1,37 @@
+# Matches that run into the regex engine's step limit: the error leaves
+# through every matching form, with temporaries as subject, pattern and
+# replacement, and nothing the statement held may be lost.
+# (*LIMIT_MATCH=1000) lowers the limit: valgrind would take minutes otherwise.
+my int $n = 0;
+func subj { return ("a" x 36) . "!"; }
+func pat { return "(*LIMIT_MATCH=1000)^(?:" . "a+)+[bc]\$"; }
+func attempt($code) void { try { $code->(); } catch ($e) { if (("" . $e) =~ /too much/) { $n++; } } }
+func forms(int $i) void {
+    my $qr = qr/(*LIMIT_MATCH=1000)^(?:a+)+[bc]$/;
+    my %h = ("k" => subj());
+    attempt(func () { return ("x" . $i) . (subj() =~ /(*LIMIT_MATCH=1000)^(?:a+)+[bc]$/); });
+    attempt(func () { return [ "x" . $i, subj() =~ $qr, "y" . $i ]; });
+    attempt(func () { my $p = pat(); my @l = subj() =~ /(*LIMIT_MATCH=1000)((?:a+)+[bc]$)/; return @l; });
+    attempt(func () { my $p = pat(); my $s = "aab " . subj(); my @l = $s =~ /(*LIMIT_MATCH=1000)(a+b)|(?:a+)+[c]/g; return @l; });
+    attempt(func () { my $p = pat(); my $s = subj(); while ($s =~ /${p}/g) { $n++; } });
+    attempt(func () { my $s = subj(); $s =~ s/${qr}/<$i>/g; });
+    attempt(func () { my $s = subj(); $s =~ s/(*LIMIT_MATCH=1000)^((?:a+)+)[bc]$/<$1>/; });
+    attempt(func () { my $s = "aab " . subj(); $s =~ s/(*LIMIT_MATCH=1000)(?:a+)+[bc]/z/g; });
+    attempt(func () { my $s = "aab " . subj(); $s =~ s/(*LIMIT_MATCH=1000)(?:a+)+[bc]/uc("z" . $i)/eg; });
+    attempt(func () { my $r = ($h{"k"} =~ s/(*LIMIT_MATCH=1000)^(?:a+)+[bc]$/z/r); });
+    attempt(func () { $h{"k"} =~ s/(*LIMIT_MATCH=1000)^(?:a+)+[bc]$/z/; });
+    attempt(func () { my @l = split(pat(), subj()); });
+    attempt(func () { my @l = split(/(*LIMIT_MATCH=1000)(?:a+)+[bc]/, "1aab2" . subj()); });
+    attempt(func () { my @l = split(/(*LIMIT_MATCH=1000)(?:a+)+[bc]/, "1aab2" . subj(), 5); });
+    attempt(func () { return re::match(subj(), pat()); });
+    attempt(func () { return re::replace(subj(), pat(), "z" . $i); });
+    attempt(func () { return re::replace_all(subj(), pat(), "z" . $i); });
+    attempt(func () { my @l = re::capture(subj(), pat()); });
+    attempt(func () { my @l = grep { $_ =~ $qr } ("b" . $i, subj()); });
+    attempt(func () { my @l = map { ("m" . $i) . ($_ =~ $qr) } ("b" . $i, subj()); });
+}
+func main() int {
+    for (my int $i = 0; $i < 20; $i++) { forms($i); }
+    say($n);
+    return 0;
+}

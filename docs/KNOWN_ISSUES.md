@@ -45,6 +45,14 @@ A function's matches are gone when it returns, as in Perl. Those of a block
 inside the function are not: Perl brings the earlier captures back at the end of
 an `if` body, a loop body or a `try`; Strada keeps the last match's.
 
+### A pattern with a repeat inside a repeat can give up
+
+`"pop3.abigail.freedom.nl" =~ /^(?:(?:[-a-z0-9.]+|%a)+@)?.*$/` matches in Perl,
+which remembers the places where a part of the pattern has failed. PCRE2 does
+not: it tries every way of dividing the text and stops after 10 million steps.
+Strada throws "Regular expression gave up: ..." then. Remove the inner repeat:
+`(?:[-a-z0-9.]|%a)+`.
+
 ### Leaving a `do { }` value in the middle of an expression
 
 `push(@a, do { f($x) or next; })` works, but in a compiled program the `next`

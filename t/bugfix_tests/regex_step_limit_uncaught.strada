@@ -1,0 +1,8 @@
+# EXPECT-STDERR: too much backtracking
+# In a program without try the error ends it with the message and a failure.
+func main() int {
+    my str $t = ("a" x 36) . "!";
+    if ($t =~ /^(?:a+)+[bc]$/) { say("match"); }
+    say("no match");
+    return 0;
+}

@@ -2705,6 +2705,13 @@ void strada_substr_assign(StradaValue **sv_ptr, int64_t offset, int64_t length, 
 int strada_substr_span(int64_t L, int64_t off, int64_t len, int64_t *start, int64_t *count);
 void strada_substr_assign_sv(StradaValue **sv_ptr, int64_t offset, int64_t length, StradaValue *repl);
 int strada_regex_match_global(const char *str, const char *pattern, const char *flags, size_t *pos);
+/* A match that ran into PCRE2's step limit throws. C code that must not be
+ * jumped out of turns that into a note: defer_limit(1), match, was_hit(),
+ * defer_limit(0). */
+int strada_regex_is_limit(int rc);
+void strada_regex_limit_text(const char *pattern, size_t plen, char *out, size_t cap);
+void strada_regex_defer_limit(int on);
+int strada_regex_limit_was_hit(void);
 StradaValue* strada_sv_replace_all(StradaValue *sv, const char *find, const char *replace);
 StradaValue* strada_concat_cstr_sv(const char *prefix, size_t prefix_len, StradaValue *b);
 StradaValue* strada_concat_sv_cstr(StradaValue *a, const char *suffix, size_t suffix_len);

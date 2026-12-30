@@ -85,6 +85,7 @@ TESTS=(
     "test_map_block_values"
     "test_function_captures"
     "test_containers_as_lists"
+    "test_regex_step_limit"
     "test_digest_md5"
     "test_crypt"
     "test_random"

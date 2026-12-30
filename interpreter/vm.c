@@ -4834,6 +4834,22 @@ static void vm_rx_materialize(VM *vm) {
 #endif
 }
 
+/* A match that ran into PCRE2's step limit is an error, not "no match":
+ * noted as the pending exception, which whoever asked for the match raises.
+ * Runtime functions are called between VM_RX_RT_BEGIN and VM_RX_RT_END: they
+ * would throw past the VM's own C frames. */
+static __attribute__((noinline, cold)) void vm_rx_gave_up(VM *vm, const char *pattern, size_t plen) {
+    char msg[400];
+    strada_regex_limit_text(pattern, plen, msg, sizeof(msg));
+    vm->pending_exc = vm_str(msg);
+    vm->has_pending_exc = 1;
+}
+#define VM_RX_RT_BEGIN() strada_regex_defer_limit(1)
+#define VM_RX_RT_END(vm, pat, plen) do { \
+    strada_regex_defer_limit(0); \
+    if (__builtin_expect(strada_regex_limit_was_hit(), 0)) vm_rx_gave_up((vm), (pat), (plen)); \
+} while (0)
+
 static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_utf8, const char *pattern, size_t pat_len) {
 #ifdef HAVE_PCRE2
     pcre2_match_data *md;
@@ -4844,6 +4860,8 @@ static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_ut
     int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, 0, 0, md, NULL);
     if (rc > 0) {
         vm_rx_record(vm, re, str, is_utf8, pcre2_get_ovector_pointer(md), rc, need_free);
+    } else if (__builtin_expect(strada_regex_is_limit(rc), 0)) {
+        vm_rx_gave_up(vm, pattern, pat_len);
     }
     if (need_free) {
         pcre2_match_data_free(md);
@@ -4949,6 +4967,7 @@ static int vm_regex_find_u8(VM *vm, const char *str, size_t slen, int is_utf8, c
         }
         return 1;
     }
+    if (__builtin_expect(strada_regex_is_limit(rc), 0)) vm_rx_gave_up(vm, pattern, pat_len);
     if (need_free) {
         pcre2_match_data_free(md);
         pcre2_code_free(re);
@@ -5082,6 +5101,7 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
             mflags = 0;
             continue;
         }
+        if (__builtin_expect(strada_regex_is_limit(rc), 0)) { free(out.buf); vm_rx_gave_up(vm, pat, plen); return 0; }
         if (rc < 0) { free(out.buf); return count > 0 ? -1 : (rc == PCRE2_ERROR_NOMATCH ? 0 : -1); }
         PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
         if (ov[1] < ov[0] || ov[0] < copied) { free(out.buf); return -1; }   /* \K oddities: runtime */
@@ -11832,9 +11852,16 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             int rglob = (int)vm_to_int(args[3]);
             StradaValue *subj_sv = vm_to_sv(args[0]);
             strada_regex_set_subject_for_sv(subj_sv);
+            VM_RX_RT_BEGIN();
             StradaValue *rl = strada_regex_list(subj ? subj : "", rpat ? rpat : "", (rfl && rfl[0]) ? rfl : NULL, rglob);
+            VM_RX_RT_END(vm, rpat ? rpat : "", rpat ? strlen(rpat) : 0);
             strada_regex_clear_subject_len();
             strada_decref(subj_sv);
+            if (vm->has_pending_exc && rl) strada_decref(rl);
+            if (__builtin_expect(vm->has_pending_exc, 0)) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
             if (rl && !STRADA_IS_TAGGED_INT(rl) && rl->type == STRADA_ARRAY && rl->value.av->size > 0) vm_sync_runtime_captures(vm);
             VMValue rv = rl ? sv_to_vm(rl) : VM_MAKE_PTR(vm_array_new(0));
             if (rl) strada_decref(rl);
@@ -13376,7 +13403,14 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 } else {
                     char *result = NULL;
                     size_t out_len = 0;
+                    VM_RX_RT_BEGIN();
                     int cnt = strada_regex_replace_capture_len2(s, slen, u8_s, pat, plen, repl, rlen, "", 0, &result, &out_len);
+                    VM_RX_RT_END(vm, pat, plen);
+                    if (vm->has_pending_exc) free(result);
+                    if (__builtin_expect(vm->has_pending_exc, 0)) {
+                        throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                        goto L_builtin_throw_exc;
+                    }
                     SP_PUSH(vm_make_str_flag(result ? result : s, result ? out_len : slen,
                                              (cnt > 0) ? (u8_s || u8_r) : u8_s));
                     free(result);
@@ -13404,6 +13438,10 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 const char *pat = vm_bytes_view(args[1], pbuf, sizeof(pbuf), &plen);
                 int u8_s = vm_is_utf8(args[0]);
                 int matched = vm_regex_match_len_u8(vm, s, slen, u8_s, pat, plen);
+                if (__builtin_expect(vm->has_pending_exc, 0)) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
+                }
                 if (matched && plen == strlen(pat)) {
                     strada_regex_set_subject_len(slen);
                     strada_regex_set_subject_utf8(u8_s);
@@ -13447,10 +13485,17 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 size_t out_len = 0;
                 int count = vm_subst_native(vm, s, slen, vm_is_utf8(args[0]), pat, plen, repl, rlen, clean_flags, is_global, &res_str, &out_len);
                 if (count < 0) {
+                    VM_RX_RT_BEGIN();
                     count = strada_regex_replace_capture_len2(s, slen, vm_is_utf8(args[0]), pat, plen, repl, rlen, clean_flags, is_global, &res_str, &out_len);
+                    VM_RX_RT_END(vm, pat, plen);
                     if (count > 0) {
                         vm_sync_runtime_captures(vm);
                     }
+                }
+                if (vm->has_pending_exc) free(res_str);
+                if (__builtin_expect(vm->has_pending_exc, 0)) {
+                    throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                    goto L_builtin_throw_exc;
                 }
                 int out_u8 = (count > 0) ? (vm_is_utf8(args[0]) || vm_is_utf8(args[2])) : vm_is_utf8(args[0]);
                 VMArray *pair = vm_array_new(2);
@@ -15315,7 +15360,14 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             const char *repl = vm_bytes_view(args[2], rbuf, sizeof(rbuf), &rlen);
             char *result = NULL;
             size_t out_len = 0;
+            VM_RX_RT_BEGIN();
             (void)strada_regex_replace_capture_len2(s, slen, vm_is_utf8(args[0]), pat, plen, repl, rlen, "", 0, &result, &out_len);
+            VM_RX_RT_END(vm, pat, plen);
+            if (vm->has_pending_exc) free(result);
+            if (__builtin_expect(vm->has_pending_exc, 0)) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
             SP_PUSH(vm_make_str_flag(result ? result : s, result ? out_len : slen,
                                      vm_is_utf8(args[0]) || vm_is_utf8(args[2])));
             free(result);
@@ -15329,7 +15381,14 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             const char *repl = vm_bytes_view(args[2], rbuf, sizeof(rbuf), &rlen);
             char *result = NULL;
             size_t out_len = 0;
+            VM_RX_RT_BEGIN();
             (void)strada_regex_replace_capture_len2(s, slen, vm_is_utf8(args[0]), pat, plen, repl, rlen, "", 1, &result, &out_len);
+            VM_RX_RT_END(vm, pat, plen);
+            if (vm->has_pending_exc) free(result);
+            if (__builtin_expect(vm->has_pending_exc, 0)) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
             SP_PUSH(vm_make_str_flag(result ? result : s, result ? out_len : slen,
                                      vm_is_utf8(args[0]) || vm_is_utf8(args[2])));
             free(result);
@@ -16656,6 +16715,10 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     }
                 }
             }
+            if (__builtin_expect(vm->has_pending_exc, 0)) {
+                throw_exc = vm->pending_exc; vm->pending_exc = VM_UNDEF_VAL; vm->has_pending_exc = 0;
+                goto L_builtin_throw_exc;
+            }
             SP_PUSH(VM_MAKE_PTR(ca));
             break;
         }
@@ -17172,7 +17235,7 @@ static VMArray *vm_split_literal(const char *s, size_t slen, int u8, const char 
     return res;
 }
 
-static VMValue vm_op_split(VMValue str, VMValue delim) {
+static VMValue vm_op_split(VM *vm, VMValue str, VMValue delim) {
     char sbuf[256], pbuf[256];
     size_t slen = 0;
     const char *s = vm_bytes_view(str, sbuf, sizeof(sbuf), &slen);
@@ -17186,7 +17249,9 @@ static VMValue vm_op_split(VMValue str, VMValue delim) {
     }
     strada_regex_set_subject_len(slen);
     strada_regex_set_subject_utf8(vm_is_utf8(str));
+    VM_RX_RT_BEGIN();
     StradaArray *parts = strada_regex_split(s, pat);
+    VM_RX_RT_END(vm, pat, plen);
     strada_regex_clear_subject_len();
     VMArray *res = vm_split_parts_to_array(parts);
     vm_val_free(&str); vm_val_free(&delim);
@@ -19239,7 +19304,7 @@ static __attribute__((noinline)) int vm_jit_h_regex(VM *vm, const VMInsn *di) {
         VMValue dr = vm_op_regex_match(vm, vm->stack[dsp - 2], dps->data, dps->len);
         vm->stack[dsp - 2] = dr;
         vm->stack_top = dsp - 1;
-        return VM_JIT_OK;
+        return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
     }
     VMChunk *chunk = vm->frames[vm->frame_count - 1].chunk;
     const char *pattern = chunk->str_consts[pat_idx];
@@ -19248,7 +19313,7 @@ static __attribute__((noinline)) int vm_jit_h_regex(VM *vm, const VMInsn *di) {
     if (di->op == OP_REGEX_MATCH) {
         VMValue r = vm_op_regex_match(vm, vm->stack[sp - 1], pattern, plen);
         vm->stack[sp - 1] = r;
-        return VM_JIT_OK;
+        return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
     }
     VMValue pos_val = vm->stack[sp - 1], str_val = vm->stack[sp - 2];
     char fbuf[4096];
@@ -19259,7 +19324,7 @@ static __attribute__((noinline)) int vm_jit_h_regex(VM *vm, const VMInsn *di) {
     vm->stack[sp - 2] = VM_MAKE_INT(ms);
     vm->stack[sp - 1] = VM_MAKE_INT(me);
     vm_temp_free(&str_val);
-    return VM_JIT_OK;
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
 }
 
 static __attribute__((noinline)) int vm_jit_h_try(VM *vm, const VMInsn *di) {
@@ -19486,10 +19551,10 @@ static __attribute__((noinline)) int vm_jit_h_split(VM *vm, const VMInsn *di) {
     (void)di;
     size_t sp = vm->stack_top;
     VMValue str = vm->stack[sp - 1], delim = vm->stack[sp - 2];
-    VMValue r = vm_op_split(str, delim);
+    VMValue r = vm_op_split(vm, str, delim);
     vm->stack[sp - 2] = r;
     vm->stack_top = sp - 1;
-    return VM_JIT_OK;
+    return vm->has_pending_exc ? VM_JIT_EXC : VM_JIT_OK;
 }
 
 static __attribute__((noinline)) int vm_jit_h_sprintf(VM *vm, const VMInsn *di) {
@@ -25273,7 +25338,8 @@ L_resume_frame_ready:;
 
     CASE(OP_STR_SPLIT): {
         VMValue str = SP_POP(), delim = SP_POP();
-        SP_PUSH(vm_op_split(str, delim));
+        SP_PUSH(vm_op_split(vm, str, delim));
+        VM_CHECK_EXC();
         DISPATCH();
     }
 
@@ -25286,12 +25352,15 @@ L_resume_frame_ready:;
         const char *pat = vm_to_cstr(delim, pbuf, sizeof(pbuf));
         strada_regex_set_subject_len(slen);
         strada_regex_set_subject_utf8(vm_is_utf8(str));
+        VM_RX_RT_BEGIN();
         StradaArray *parts = (limit == 0) ? strada_regex_split(s, pat)
                                           : strada_regex_split_limit(s, pat, limit);
+        VM_RX_RT_END(vm, pat, strlen(pat));
         strada_regex_clear_subject_len();
         VMArray *res = vm_split_parts_to_array(parts);
         vm_val_free(&str); vm_val_free(&delim);
         SP_PUSH(VM_MAKE_PTR(res));
+        VM_CHECK_EXC();
         DISPATCH();
     }
 
@@ -27178,6 +27247,7 @@ L_resume_frame_ready:;
         VMValue str_val = SP_POP();
         SP_PUSH(vm_op_regex_match(vm, str_val, pattern, plen));
         vm_temp_free(&pat_val);
+        VM_CHECK_EXC();
         DISPATCH();
     }
 
@@ -27204,6 +27274,7 @@ L_resume_frame_ready:;
         SP_PUSH(VM_MAKE_INT(me));
         vm_temp_free(&fpat_val);
         vm_temp_free(&str_val);
+        VM_CHECK_EXC();
         DISPATCH();
     }
 
@@ -27238,6 +27309,7 @@ L_resume_frame_ready:;
         SP_PUSH(VM_MAKE_INT(!result));
         vm_val_free(&str_val);
         vm_temp_free(&pat_val);
+        VM_CHECK_EXC();
         DISPATCH();
     }
 

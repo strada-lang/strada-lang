@@ -2487,6 +2487,21 @@ $repeat =~ s/foo/XXX/g;
 say($repeat);  # "XXX bar XXX baz XXX"
 ```
 
+### Patterns that take too many steps
+
+A repeat inside a repeat, such as `(a+)+` or `(?:[-a-z.]+|%a)+`, can take
+exponential time on text that does not match. The regex engine (PCRE2) stops
+after 10 million steps, some tenths of a second. That is an error you can
+catch, in every form that matches (`=~`, `s///`, `split`, `re::match` ...):
+
+```
+Regular expression gave up: too much backtracking (often a repeat inside a
+repeat, like (a+)+) in /^(?:a+)+[bc]$/
+```
+
+Write such a pattern without the inner repeat (`(?:[-a-z.]|%a)+`), or with a
+possessive one that never gives characters back (`(?:a++)+`).
+
 ### Escaping Special Characters
 
 Use backslash to escape special regex characters and delimiters:
