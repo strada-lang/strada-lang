@@ -1,0 +1,19 @@
+# EXPECT: a0 b2 c3 d2 e2 f3 g h i2 j0 k3 l1 m2 n2 o3 p7 q1 r5 sARRAY t2,3
+# A && LIST, A || LIST and A // LIST read as one value: the list operator on
+# the right gives its count (the VM gave the list, which is always true).
+func g0() { return 0; }
+func main() int {
+    my $f = 1; my @a = (1, 2, 3); my @o; my %e;
+    my $r = $f && grep { $_ > 5 } @a; push(@o, "a" . (defined($r) ? $r : "u"));
+    $r = $f && grep { $_ > 1 } @a; push(@o, "b" . $r);
+    $r = g0() || map { $_ } @a; push(@o, "c" . $r);
+    $r = undef // grep { $_ > 1 } @a; push(@o, "d" . $r);
+    push(@o, "e" . ($f && grep { $_ > 1 } @a)); push(@o, "f" . (($f && grep { $_ > 1 } @a) + 1));
+    ($f && grep { 0 } @a) || push(@o, "g"); $f && grep { 0 } @a or push(@o, "h"); $f && grep { 0 } @a and push(@o, "BAD");
+    my %h; $h{k} = $f && grep { $_ > 1 } @a; push(@o, "i" . $h{k});
+    $f && keys(%e) and push(@o, "BAD2"); $r = $f && keys(%e); push(@o, "j" . $r); $r = $f && sort { $a <=> $b } @a; push(@o, "k" . $r);
+    $r = ($f and grep { $_ > 2 } @a); push(@o, "l" . $r); $r = $f && split(/,/, "a,b"); push(@o, "m" . $r); my @l = ($f && grep { $_ > 1 } @a); push(@o, "n" . scalar(@l));
+    $r = $f && @a; push(@o, "o" . $r); $r = $f && (6, 7); push(@o, "p" . $r); $r = $f && %{ {x => 1} }; push(@o, "q" . $r);
+    $r = $f && 5; push(@o, "r" . $r); $r = $f && [@a]; push(@o, "s" . ref($r)); push(@o, "t" . join(",", $f && grep { $_ > 1 } @a));
+    say(join(" ", @o)); return 0;
+}

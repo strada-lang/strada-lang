@@ -2004,7 +2004,12 @@ func ast_push_value(scalar $n) scalar {
 # (do { @a; } is the count), and (A, B) x N repeats B.
 func ast_one_value_in(scalar $n) void {
     if ($n->{"type"} == NODE_BINARY_OP()) {
-        if ("" . $n->{"op"} eq "x" && $n->{"left"}) { $n->{"left"} = ast_scalar_list_value($n->{"left"}); }
+        my str $ov_op = "" . $n->{"op"};
+        if ($ov_op eq "x" && $n->{"left"}) { $n->{"left"} = ast_scalar_list_value($n->{"left"}); }
+        # A && LIST: the right side is one value too
+        if (($ov_op eq "&&" || $ov_op eq "||" || $ov_op eq "//") && $n->{"right"} && !$n->{"right"}->{"is_empty_list"}) {
+            $n->{"right"} = ast_num_operand(ast_scalar_ctx_value($n->{"right"}));
+        }
         return;
     }
     my scalar $ov_b = $n->{"block"};

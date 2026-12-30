@@ -1,0 +1,18 @@
+# EXPECT: 7 1|7 u|2|7 1|1 a,b|3 7|1|k=1 7|0
+# %_ is a hash of its own: $_{k}, local %_ and @_{...} touched $_ (the VM,
+# and compiled code outside a local).
+func seen() { return join(",", sort(keys(%_))); }
+func main() int {
+    my @o;
+    $_ = 7; $_{"a"} = 1; push(@o, $_ . " " . $_{"a"});
+    { local %_; push(@o, $_ . " " . ($_{"a"} // "u")); $_{"a"} = 2; push(@o, $_{"a"}); }
+    push(@o, $_ . " " . $_{"a"});
+    { local $_{"b"} = 5; push(@o, $_{"a"} . " " . seen()); }
+    my @h = ("x", "y"); { local %_; @_{@h} = (1, 2); push(@o, ($_{"x"} + $_{"y"}) . " " . $_); }
+    push(@o, scalar(keys(%_)));
+    foreach (({"k" => 1})) { local %_; $_{"z"} = 1; push(@o, "k=" . $_->{"k"}); }
+    $o[7] .= " " . $_;
+    %_ = (); push(@o, scalar(keys(%_)));
+    say(join("|", @o));
+    return 0;
+}

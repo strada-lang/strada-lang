@@ -9736,7 +9736,12 @@ func gen_expression_map(scalar $cg, scalar $expr) void {
             $i = $i + 1;
         }
         my scalar $last_stmt = $stmts->[$stmt_count - 1];
-        if ($last_stmt->{"type"} == NODE_EXPR_STMT()) {
+        my scalar $mv_hash = 0;
+        if ($last_stmt->{"type"} == NODE_EXPR_STMT() && $last_stmt->{"expr"}->{"type"} != NODE_SPREAD()) { $mv_hash = hash_list_arg($last_stmt->{"expr"}); }
+        if ($mv_hash) {
+            # map { %$_ } @list: the pairs
+            emit_hash_pairs_append($cg, "__map_result_" . $map_id . "->value.av", $mv_hash);
+        } elsif ($last_stmt->{"type"} == NODE_EXPR_STMT()) {
             # The block's value is an item of the result list. Asked before
             # it is generated: a user call is then made in list context.
             my scalar $mv_expr = $last_stmt->{"expr"};

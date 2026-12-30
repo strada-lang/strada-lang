@@ -1,0 +1,27 @@
+# map { %$_ }, map / grep / do blocks that end in an if; %_
+# map { %$_ } LIST gives the pairs (compiled code gave the references), and a
+# map / grep / do block that ends in an if gives the value of the branch that
+# runs (compiled code gave nothing).
+func j(...@a) { return join(",", map { ref($_) ne "" ? "REF" : $_ } @a); }
+func round() {
+    my @h = ({"a" => 1}, {"b" => 3}); my @o; my @a;
+    @a = map { %$_ } @h; push(@o, j(@a));
+    my %x = map { %{$_} } @h; push(@o, join("", map { $_ . $x{$_} } sort(keys(%x))));
+    @a = map { if ($_ > 1) { $_ * 10 } else { "s" } } (1, 2); push(@o, j(@a));
+    @a = map { if ($_ == 1) { "a" } elsif ($_ == 2) { "b" } else { "c" } } (1, 2, 3); push(@o, j(@a));
+    @a = map { if ($_ > 0) { ($_, 5) } } (2); push(@o, j(@a));
+    @a = map { unless ($_ == 1) { "a" } } (1, 2); push(@o, j(@a));
+    @a = grep { if ($_ == 1) { 0 } else { 1 } } (1, 2, 3); push(@o, j(@a));
+    @a = map { my $z = $_; if ($z > 1) { my $q = $z * 2; ($q, $q) } else { () } } (1, 2, 3); push(@o, j(@a));
+    push(@o, do { if (scalar(@a) > 2) { "big" } else { "small" } });
+    my @d = do { if (@a) { my $k = 4; (1, 2, $k) } else { 9 } }; push(@o, j(@d));
+    @a = map { if ($_ == 2) { next; } $_ } (1, 2, 3); push(@o, j(@a));
+    @a = map { if (ref($_) ne "") { @$_ } else { %{ {"k" => $_} } } } ([1, 2], 5); push(@o, j(@a));
+    push(@o, j(map { if (/b/) { ($_, 1) } } ("b")));
+    say(join("|", @o));
+    { local %_; $_{"a"} = [1]; $_{"b"} = "x" . scalar(@o); }
+}
+func main() int {
+    my $i = 0; while ($i < 5) { round(); $i++; }
+    return 0;
+}

@@ -46788,7 +46788,8 @@ StradaHash *strada_hash_iter_reset(StradaHash *hv) {
 
 /* scalar(EXPR) for a scalar-shaped operand: an array (or array reference --
  * the long-standing Strada idiom scalar($aref)) gives its element count,
- * anything else is its own value. Returns an owned value. */
+ * anything else, an object made of an array too, is its own value. Returns
+ * an owned value. */
 /* (LIST)[i]: a slice of an empty list is the empty list (Perl). */
 void strada_list_slice_end(StradaValue *res, StradaArray *src) {
     if (src && src->size > 0) return;
@@ -46796,7 +46797,7 @@ void strada_list_slice_end(StradaValue *res, StradaArray *src) {
 }
 
 StradaValue *strada_scalar_ctx(StradaValue *sv) {
-    if (sv && !STRADA_IS_TAGGED_INT(sv) && strada_sv_is_array_or_aref(sv)) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && strada_sv_is_array_or_aref(sv) && !strada_blessed_name_cstr(sv)) {
         StradaArray *av = strada_deref_array(sv);
         return strada_new_int(av ? (int64_t)av->size : 0);
     }

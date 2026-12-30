@@ -1,0 +1,17 @@
+# EXPECT: 1 2|5,6|2|x=1|3 0|7,8
+# A store into an array or hash of a package that does not declare it was
+# lost ($P::h{"a"} = 1, push(@P::l, 5)); a scalar was kept.
+package Q; our @have = (7);
+func add($v) { push(@Q::have, $v); return scalar(@Q::new); }
+package main;
+func main() int {
+    my @o;
+    $P::h{"a"} = 1; $P::h{"b"} = 2; push(@o, $P::h{"a"} . " " . $P::h{"b"});
+    push(@P::l, 5); $P::l[1] = 6; push(@o, join(",", @P::l));
+    push(@o, scalar(keys(%P::h)));
+    my $r = \%P::r; $r->{"x"} = 1; push(@o, join("", map { $_ . "=" . $P::r{$_} } keys(%P::r)));
+    $P::m[2] = 1; push(@o, scalar(@P::m) . " " . Q::add(8));
+    push(@o, join(",", @Q::have));
+    say(join("|", @o));
+    return 0;
+}

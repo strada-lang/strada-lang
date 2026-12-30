@@ -1,0 +1,16 @@
+# EXPECT: Sx Sx O 3 2
+# scalar(CALL) of a call that returns an object made of an array is the object
+# (compiled code gave the number of elements); a plain array reference is
+# still counted.
+package O;
+use overload "\"\"" => "txt", "fallback" => 1;
+func txt { return "S" . $_[0]->[1]; }
+func new { return bless([1, "x", 3], "O"); }
+func me($s) { return $s; }
+package main;
+func ar() { return [1, 2, 3]; }
+func main() int {
+    my $o = O::new();
+    say(join(" ", scalar($o->me()), scalar(O::new()), ref(scalar($o->me())), scalar(ar()), scalar(@{[1, 2]})));
+    return 0;
+}

@@ -104,6 +104,51 @@ func parser_bi(scalar $parser) scalar {
     return \%rec;
 }
 
+# @P::a and %P::h that no package declares are globals (Perl): declared here,
+# or a store into one was lost.
+func qualified_containers_fix(scalar $parser, scalar $program) void {
+    my scalar $pq = parser_bi($parser)->{"pq"};
+    if (!$pq) { return; }
+    my array @names = keys(%{$pq});
+    if (size(@names) == 0) { return; }
+    my scalar $globals = $program->{"globals"};
+    my int $gn = $program->{"global_count"} + 0;
+    my hash %have = ();
+    my int $i = 0;
+    while ($i < $gn) {
+        my scalar $g = $globals->[$i];
+        $i = $i + 1;
+        if ($g->{"type"} != NODE_OUR_DECL()) { next; }
+        my str $gp = "" . $g->{"package"};
+        if (length($gp) == 0) { $gp = "main"; }
+        $have{$g->{"sigil"} . ":" . $gp . "::" . $g->{"name"}} = 1;
+    }
+    my array @out = ();
+    $i = 0;
+    while ($i < size(@names)) {
+        my str $k = "" . $names[$i];
+        $i = $i + 1;
+        my str $sg = substr($k, 0, 1);
+        if ($sg ne "@" && $sg ne "%") { next; }
+        if (exists($have{$k})) { next; }
+        my str $full = substr($k, 2, length($k) - 2);
+        my int $lp = rindex($full, "::");
+        if ($lp <= 0) { next; }
+        my str $bare = substr($full, $lp + 2, length($full) - $lp - 2);
+        if ($bare eq "ARGV" || $bare eq "ENV" || $bare eq "INC") { next; }
+        my int $ty = TYPE_ARRAY();
+        if ($sg eq "%") { $ty = TYPE_HASH(); }
+        my scalar $d = ast_new_our_decl($bare, $ty, $sg);
+        $d->{"package"} = substr($full, 0, $lp);
+        push(@out, $d);
+    }
+    if (size(@out) == 0) { return; }
+    $i = 0;
+    while ($i < $gn) { push(@out, $globals->[$i]); $i = $i + 1; }
+    $program->{"globals"} = \@out;
+    $program->{"global_count"} = size(@out);
+}
+
 # `$obj->name` without parentheses is a method call with no arguments,
 # unless `name` is a field of a native struct. Which it is can be told
 # only when every struct of the program is known, so the parser makes a
@@ -1322,6 +1367,8 @@ func parser_is_qualified_var_name(scalar $parser, str $text) int {
 
 # After a variable's first name part: `::NAME` parts, for a package's `our`
 # variable named from outside ($Text::Wrap::columns, @Pkg::list, %Pkg::h).
+# %_ is a global hash of its own, not $_
+func topic_hash_name() str { return "main::__topic_h"; }
 func parse_var_name_qualified(scalar $parser, str $first, str $sigil) str {
     my str $full = $first;
     while (parser_check($parser, "DOUBLE_COLON")) {
@@ -1335,6 +1382,7 @@ func parse_var_name_qualified(scalar $parser, str $first, str $sigil) str {
         $full = $full . "::" . $after->{"value"};
         parser_advance($parser);
     }
+    if ($full eq "_" && ($sigil eq "%" || parser_check($parser, "LBRACE"))) { $full = topic_hash_name(); }
     if ($full ne $first) {
         # which variable it is: $P::a[0] is an element of @P::a, $P::h{k}
         # and @P::h{...} are elements of %P::h
@@ -3250,11 +3298,98 @@ func parse_primary_map(scalar $parser) scalar {
 
     # Parse the array expression
     my scalar $array_expr = parse_list_op_operand($parser);
+    block_tail_if($parser, $block, 0);
     my scalar $map_alias = al_map($block, $array_expr, 0, 0);
     if ($map_alias) { ast_set_line($map_alias, $map_line); return $map_alias; }
     my scalar $map_node = ast_new_map($block, $array_expr);
     ast_set_line($map_node, $map_line);
     return $map_node;
+}
+
+# The value of a map / grep / do block that ends in an if statement is the
+# value of the branch that runs (Perl): the statement becomes
+#   C1 ? do { A } : C2 ? do { B } : do { C }
+# and without an else the value is the condition's. Not done when a branch
+# leaves the block (return, next, last, redo, goto).
+func tail_leaves(scalar $n) int {
+    if (!$n || length(reftype($n)) == 0) { return 0; }
+    my int $i = 0;
+    if (reftype($n) eq "ARRAY") {
+        while ($i < size($n)) {
+            if (tail_leaves($n->[$i]) == 1) { return 1; }
+            $i = $i + 1;
+        }
+        return 0;
+    }
+    if (reftype($n) ne "HASH") { return 0; }
+    if (exists($n->{"type"})) {
+        my int $t = $n->{"type"} + 0;
+        if ($t == NODE_ANON_FUNC()) { return 0; }
+        if ($t == NODE_RETURN_STMT() || $t == NODE_NEXT() || $t == NODE_LAST() || $t == NODE_REDO() || $t == NODE_GOTO()) { return 1; }
+    }
+    my array @ks = keys(%{$n});
+    while ($i < size(@ks)) {
+        if (tail_leaves($n->{$ks[$i]}) == 1) { return 1; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+func tail_value(scalar $v, int $truth) scalar {
+    if ($truth == 1) { return ast_count_cond(ast_regex_truth($v)); }
+    return $v;
+}
+func tail_block_value(scalar $blk, int $truth) scalar {
+    my int $n = $blk->{"statement_count"} + 0;
+    if ($n > 0) {
+        my scalar $l = $blk->{"statements"}->[$n - 1];
+        if ($l->{"type"} == NODE_IF_STMT()) {
+            $l = ast_new_expr_stmt(tail_if_value($l, $truth));
+            $blk->{"statements"}->[$n - 1] = $l;
+        } elsif ($l->{"type"} == NODE_EXPR_STMT()) {
+            $l->{"expr"} = tail_value(ast_regex_value($l->{"expr"}), $truth);
+        }
+        if ($n == 1 && $l->{"type"} == NODE_EXPR_STMT()) { return $l->{"expr"}; }
+    }
+    return ast_new_do_expr($blk);
+}
+func tail_if_value(scalar $st, int $truth) scalar {
+    my int $ec = $st->{"elsif_count"} + 0;
+    my scalar $rest = 0;
+    if ($st->{"else_block"}) { $rest = tail_block_value($st->{"else_block"}, $truth); }
+    my int $i = $ec;
+    while ($i >= 0) {
+        my scalar $c = $st->{"condition"};
+        my scalar $b = $st->{"then_block"};
+        if ($i > 0) {
+            $c = $st->{"elsif_conditions"}->[$i - 1];
+            $b = $st->{"elsif_blocks"}->[$i - 1];
+        }
+        my scalar $v = tail_block_value($b, $truth);
+        if ($rest) {
+            $rest = ast_new_ternary($c, $v, $rest);
+        } elsif ($i == 0 && $st->{"is_unless"} && $c->{"type"} == NODE_UNARY_OP()) {
+            # unless (C) { A }: C when it is true
+            $rest = ast_new_binary_op("||", $c->{"operand"}, $v);
+        } else {
+            $rest = ast_new_binary_op("&&", $c, $v);
+        }
+        $rest->{"line"} = $st->{"line"};
+        $i = $i - 1;
+    }
+    return $rest;
+}
+func block_tail_if(scalar $parser, scalar $blk, int $truth) void {
+    my int $n = $blk->{"statement_count"} + 0;
+    if ($n == 0) { return; }
+    my scalar $l = $blk->{"statements"}->[$n - 1];
+    if ($l->{"type"} != NODE_IF_STMT()) { return; }
+    if (tail_leaves($l) == 1) { return; }
+    my scalar $bi = parser_bi($parser);
+    $bi->{"lg"} = $bi->{"lg"} + 1;
+    my scalar $v = tail_if_value($l, $truth);
+    my scalar $es = ast_new_expr_stmt($v);
+    ast_set_line($es, $l->{"line"} + 0);
+    $blk->{"statements"}->[$n - 1] = $es;
 }
 
 # Split out of parse_primary (keeps gcc's memory per function down).
@@ -3293,6 +3428,7 @@ func parse_primary_grep(scalar $parser) scalar {
 
     # Parse the array expression
     my scalar $array_expr = parse_list_op_operand($parser);
+    block_tail_if($parser, $block, 1);
     my scalar $grep_alias = al_map($block, $array_expr, 1, 0);
     if ($grep_alias) { ast_set_line($grep_alias, $grep_line); return $grep_alias; }
     my scalar $grep_node = ast_new_grep($block, $array_expr);
@@ -3774,6 +3910,7 @@ func parse_primary(scalar $parser) scalar {
             my scalar $do_l = $do_block->{"statements"}->[$do_n - 1];
             if ($do_l && $do_l->{"type"} == NODE_EXPR_STMT() && $do_l->{"expr"}) { $do_l->{"expr"} = ast_regex_value($do_l->{"expr"}); }
         }
+        block_tail_if($parser, $do_block, 0);
         my scalar $do_node = ast_new_do_expr($do_block);
         return $do_node;
     }
@@ -6695,6 +6832,12 @@ func parse_local_decl(scalar $parser) scalar {
         $name = $name . "::" . $qpart;
         $is_pkg_qualified = 1;
     }
+    if ($name eq "_" && ($sigil eq "%" || parser_check($parser, "LBRACE"))) {
+        $name = topic_hash_name();
+        $is_pkg_qualified = 1;
+        my scalar $lpq = parser_bi($parser)->{"pq"};
+        if ($lpq) { $lpq->{"%:" . $name} = 1; }
+    }
 
     # Check for local $hash{key} — hash element localization
     if (parser_check($parser, "ARROW") || parser_check($parser, "LBRACKET")) {
@@ -7306,6 +7449,7 @@ func parse_return_stmt(scalar $parser) scalar {
         ast_add_statement($mod_block, $ret_node);
         my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
         my scalar $ret_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        $ret_unless->{"is_unless"} = 1;
         ast_set_line($ret_unless, $ret_line);
         return $ret_unless;
     }
@@ -7623,6 +7767,7 @@ func parse_statement_last(scalar $parser, int $stmt_line) scalar {
         ast_add_statement($mod_block, $last_node);
         my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
         my scalar $last_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        $last_unless->{"is_unless"} = 1;
         ast_set_line($last_unless, $stmt_line);
         return $last_unless;
     }
@@ -7668,6 +7813,7 @@ func parse_statement_next(scalar $parser, int $stmt_line) scalar {
         ast_add_statement($mod_block, $next_node);
         my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
         my scalar $next_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        $next_unless->{"is_unless"} = 1;
         ast_set_line($next_unless, $stmt_line);
         return $next_unless;
     }
@@ -7713,6 +7859,7 @@ func parse_statement_redo(scalar $parser, int $stmt_line) scalar {
         ast_add_statement($mod_block, $redo_node);
         my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
         my scalar $redo_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        $redo_unless->{"is_unless"} = 1;
         ast_set_line($redo_unless, $stmt_line);
         return $redo_unless;
     }
@@ -7845,6 +7992,7 @@ func parse_statement(scalar $parser) scalar {
         my scalar $then_block = parse_block($parser);
         my scalar $neg_cond = ast_new_unary_op("!", $cond);
         my scalar $if_stmt = ast_new_if_stmt($neg_cond, $then_block);
+        $if_stmt->{"is_unless"} = 1;
         ast_set_line($if_stmt, $stmt_line);
         # unless supports elsif/else (like Perl)
         while (parser_check($parser, "ELSIF") || (parser_check($parser, "ELSE") && parser_peek($parser)->{"type"} eq "IF")) {
@@ -8114,6 +8262,7 @@ func parse_stmt_tail(scalar $parser, scalar $expr, int $stmt_line) scalar {
         ast_add_statement($mod_block, $expr_stmt);
         my scalar $neg_cond = ast_new_unary_op("!", $mod_cond);
         my scalar $mod_unless = ast_new_if_stmt($neg_cond, $mod_block);
+        $mod_unless->{"is_unless"} = 1;
         ast_set_line($mod_unless, $stmt_line);
         return $mod_unless;
     }
@@ -13573,6 +13722,7 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
     flush_late_constructors($program);
     materialize_deferred_imports($parser, $program);
     overload_no_method_fix($program);
+    qualified_containers_fix($parser, $program);
     package_names_fix($parser, $program);
     main_qualified_fix($parser, $program);
     field_access_fix($parser, $program);

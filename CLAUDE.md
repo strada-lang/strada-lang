@@ -5764,7 +5764,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     function ran through an interpreter / JIT switch (`VM_JIT_HANDLE_RC`,
     `vm_jit_ran_call_poll`: a new way of returning into a caller must poll).
   - **Not supported, on purpose or not yet**: `undef $x;`, bare `quotemeta` (`core::quotemeta`), `$#a = N`, `$$$rr`,
-    `EXPR, EXPR for LIST;`, the value of `do { if ... }`.
+    `EXPR, EXPR for LIST;`.
 
 - **Third bug hunt (2026-12-28)**: generated grids (every way of changing a
   variable or element, one-value contexts, loops and exits, variables declared
@@ -6029,6 +6029,25 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     captures (`find_all_records`). A match in a branch of `?:` as an argument is a
     list. Tests `match_with_pattern_value_in_list`, `list_match_sets_captures`.
   - `X =~ /a$h{k}/` in list context was invalid C. Test `regex_list_match_element`.
+
+- **Found converting Text::CSV (2026-12-30)**. Tests in `t/bugfix_tests/`; leak
+  test `test_map_block_values`.
+  - A `map` / `grep` / `do` block that ends in `if / elsif / else / unless` gives
+    the value of the branch that ran (`block_tail_if` in the parser writes it as
+    `?:`, `&&` or `||`); not when a branch leaves the block (`return`, `next`).
+    `map { %$_ } LIST` gives the pairs (compiled: the references). Test
+    `map_block_hash_and_if_value`.
+  - `%_`, `$_{k}`, `local %_` are a hash of their own (`main::__topic_h`); they
+    were mixed up with `$_`. Test `topic_hash_is_its_own`.
+  - `@P::a` / `%P::h` that no package declares are new globals, as `$P::x` is
+    (`qualified_containers_fix`); what was stored in them was lost. Test
+    `undeclared_package_containers`.
+  - `A && LIST`, `A || LIST`, `A // LIST` read as one value: the right side is
+    one value too (`ast_one_value_in`), so `$f && grep {...} @a and ...` tests
+    the count. In the VM it was the list, always true. Test
+    `logic_right_side_one_value`.
+  - `scalar(CALL)` of an object made of an array is the object (compiled counted
+    its elements). Test `scalar_of_a_returned_object`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
