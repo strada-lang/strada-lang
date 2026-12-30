@@ -2567,6 +2567,19 @@ if ("2024-01-15" =~ /(\d{4})-(\d{2})-(\d{2})/) {
 
 `$1`, `$2`, ... are syntactic sugar for `captures()[N]`. They return `undef` if the group does not exist. `$&` is the whole match (`captures()[0]`). Use `captures()` for programmatic index access.
 
+A function's matches are its own, as in Perl: when it returns, or an exception
+leaves it, its caller has the captures it had before the call. Return what the
+caller needs (`return $1;`).
+
+```strada
+func has_digit(str $s) int { return $s =~ /(\d)/ ? 1 : 0; }
+
+if ("name=bob" =~ /=(\w+)/) {
+    has_digit("x4");
+    say($1);                      # "bob"
+}
+```
+
 ### The `/e` Modifier (Evaluate Replacement)
 
 The `/e` modifier treats the replacement part of `s///` as an expression to evaluate, rather than a literal string. This is powerful for computed replacements:

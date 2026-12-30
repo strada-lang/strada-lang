@@ -13744,6 +13744,14 @@ int strada_get_recursion_limit(void) {
 
 /* Dynamic return type (wantarray) support */
 #ifdef STRADA_NO_TLS
+int strada_pm_depth = 0, strada_pm_owner = -1;   /* match-state levels, see strada_pm_enter */
+#else
+__thread int strada_pm_depth = 0, strada_pm_owner = -1;
+#endif
+int strada_pm_enter_fn(void) { return strada_pm_enter(); }
+void strada_pm_leave_fn(int depth) { strada_pm_leave(depth); }
+
+#ifdef STRADA_NO_TLS
 int strada_call_context = 0;
 #else
 __thread int strada_call_context = 0;
@@ -13998,7 +14006,12 @@ void strada_cleanup_push_cell(StradaValue **cell_slot) {
     }
 }
 /* Entries: a value (pointer, or a tagged int: bit 0 set), a variable slot
- * (bit 1 set, tag == 2), or a PerlaCell slot (bit 2 set, tag == 4). */
+ * (bit 1 set, tag == 2), a PerlaCell slot (bit 2 set, tag == 4), or a match
+ * state level to leave (tag == 6, the level above it; strada_pm_enter). */
+#define STRADA_PC_IS_PM(e) (((uintptr_t)(e) & 7) == 6)
+void strada_pm_guard(int depth) {
+    strada_cleanup_push((StradaValue *)(((uintptr_t)(unsigned)depth << 3) | 6));
+}
 static inline void strada_cleanup_release(StradaValue *e) {
     uintptr_t tag = (uintptr_t)e & 7;
     if (tag == 2) {
@@ -14009,6 +14022,8 @@ static inline void strada_cleanup_release(StradaValue *e) {
     } else if (tag == 4) {
         StradaValue **cell_slot = (StradaValue **)((uintptr_t)e & ~(uintptr_t)7);
         strada_cell_release(cell_slot);
+    } else if (tag == 6) {
+        strada_pm_leave((int)((uintptr_t)e >> 3));
     } else if (e) {
         strada_decref(e);
     }
@@ -15934,19 +15949,6 @@ static char *pcre2_expand_xbrace(const char *pattern, size_t pat_len, size_t *ou
     return out;
 }
 
-/* Global storage for last regex captures */
-static STRADA_TLS StradaValue *last_regex_captures = NULL;
-/* Global storage for last named captures (PCRE2 only) */
-static STRADA_TLS StradaValue *last_named_captures = NULL;
-/* Global storage for $` (prematch) and $' (postmatch) */
-static STRADA_TLS StradaValue *last_prematch_sv = NULL;
-static STRADA_TLS StradaValue *last_postmatch_sv = NULL;
-/* Global storage for @- (match start offsets) and @+ (match end offsets).
- * Index 0 = whole-match offset; index N (N>0) = N-th capture group offset.
- * On match failure, both are empty arrays (Perl: @-/@+ stay set to previous,
- * but we follow the simpler "cleared on failure" semantics). */
-static STRADA_TLS StradaValue *last_match_starts = NULL;
-static STRADA_TLS StradaValue *last_match_ends = NULL;
 static pthread_once_t regex_cleanup_once = PTHREAD_ONCE_INIT;
 
 /* ---- Lazy capture materialization ------------------------------------
@@ -15963,7 +15965,7 @@ static pthread_once_t regex_cleanup_once = PTHREAD_ONCE_INIT;
 #define PM_OVEC_INLINE 33   /* whole match + 32 groups, inline (no malloc) */
 /* THREAD-LOCAL: a thread's match must not publish $&/captures state into
  * another thread's view, and the reusable subject buffer raced. */
-static STRADA_TLS struct {
+typedef struct PmState {
     uint64_t gen;            /* 0 = no lazy match yet; bumped on each success */
     int      external;       /* globals owned by an eager setter; skip lazy build */
     char    *subject;        /* the matched subject bytes: own_buf or shared_ss->data */
@@ -15972,17 +15974,110 @@ static STRADA_TLS struct {
     int      utf8;           /* subject was UTF-8 */
     StradaString *shared_ss; /* non-NULL: `subject` is this string's data (a held ref), not the own buffer */
     char    *own_buf;        /* the reusable copy buffer (subject points here when not shared) */
-    PCRE2_SIZE inline_ovec[2 * PM_OVEC_INLINE];
     PCRE2_SIZE *ovec;        /* points at inline_ovec or ovec_heap */
     PCRE2_SIZE *ovec_heap;   /* heap buffer used when ovec_count > PM_OVEC_INLINE */
     uint32_t ovec_heap_cap;  /* capacity (pairs) of ovec_heap */
     uint32_t ovec_count;     /* number of (start,end) pairs recorded */
     uint64_t cap_gen, named_gen, off_gen, prepost_gen;  /* per-structure build gen */
-} pm_state = { 0 };
+    StradaValue *sv[6];      /* what was built (last_regex_captures ...) */
+    int      owner;          /* the level whose match this is */
+    struct PmState *prev;
+    PCRE2_SIZE inline_ovec[2 * PM_OVEC_INLINE];
+} PmState;
+/* The match state in use, and behind it (prev) the states of the callers that
+ * have one (see strada_pm_enter in the header). NULL until the first match.
+ * Records are reused with their buffers. */
+static STRADA_TLS PmState *pm_cur = NULL;
+static STRADA_TLS PmState *pm_free_recs = NULL;
+static STRADA_TLS int pm_free_count = 0;
+#define pm_state (*pm_cur)
+#define last_regex_captures (pm_cur->sv[0])
+#define last_named_captures (pm_cur->sv[1])
+#define last_prematch_sv    (pm_cur->sv[2])
+#define last_postmatch_sv   (pm_cur->sv[3])
+/* @- and @+: index 0 = whole match, N = group N */
+#define last_match_starts   (pm_cur->sv[4])
+#define last_match_ends     (pm_cur->sv[5])
+#define PM_FREE_RECS 32
+#define PM_KEEP_BUF 65536
+
+static void pm_rec_free(PmState *n) {
+    if (n->shared_ss) ss_decref(n->shared_ss);
+    for (int i = 0; i < 6; i++) if (n->sv[i]) strada_decref(n->sv[i]);
+    free(n->own_buf); free(n->ovec_heap); free(n);
+}
+
+static void pm_chain_free(PmState *n) {
+    while (n) { PmState *p = n->prev; pm_rec_free(n); n = p; }
+}
+
+static void pm_rec_push(int owner) {
+    PmState *n = pm_free_recs;
+    if (n) { pm_free_recs = n->prev; pm_free_count--; }
+    else {
+        n = calloc(1, sizeof(PmState));
+        if (!n) { fprintf(stderr, "Out of memory\n"); exit(1); }
+    }
+    n->gen++;            /* nothing built from an earlier use is valid */
+    n->external = 0;
+    n->owner = owner;
+    n->prev = pm_cur;
+    pm_cur = n;
+    strada_pm_owner = owner;
+}
+
+static __attribute__((noinline)) void pm_scope_push_slow(void) {
+    if (!pm_cur) pm_rec_push(0);
+    if (strada_pm_owner < strada_pm_depth) pm_rec_push(strada_pm_depth);
+}
+
+/* Called before the match state is written (strada_pm_owner is -1 while
+ * there is none). */
+static inline void pm_scope_push(void) {
+    if (__builtin_expect(strada_pm_owner < strada_pm_depth, 0)) pm_scope_push_slow();
+}
+
+/* Called before it is read */
+static inline void pm_have(void) {
+    if (__builtin_expect(!pm_cur, 0)) pm_rec_push(0);
+}
+
+void strada_pm_pop_to(int depth) {
+    PmState *n = pm_cur;
+    while (n && n->owner > depth && n->prev) {
+        PmState *p = n->prev;
+        if (n->shared_ss) { ss_decref(n->shared_ss); n->shared_ss = NULL; }
+        n->subject = NULL;
+        if (pm_free_count >= PM_FREE_RECS || n->subject_len > PM_KEEP_BUF || n->subject_cap > PM_KEEP_BUF) pm_rec_free(n);
+        else {
+            n->subject_len = 0; n->ovec_count = 0;
+            n->prev = pm_free_recs; pm_free_recs = n; pm_free_count++;
+        }
+        n = p;
+    }
+    pm_cur = n;
+    strada_pm_owner = n ? n->owner : -1;
+}
+
+/* A green task has levels and match state of its own. */
+typedef struct { PmState *cur; int depth; } PmCtx;
+static void pm_ctx_swap(PmCtx *in, PmCtx *out) {
+    out->cur = pm_cur;
+    out->depth = strada_pm_depth;
+    pm_cur = in->cur;
+    strada_pm_depth = in->depth;
+    strada_pm_owner = pm_cur ? pm_cur->owner : -1;
+    in->cur = NULL; in->depth = 0;
+}
+static void pm_ctx_drop(PmCtx *c) {
+    pm_chain_free(c->cur);
+    c->cur = NULL; c->depth = 0;
+}
 
 /* Record a successful match's subject + ovector for later lazy build. */
 static void pm_record(const char *str, size_t subject_len, int utf8,
                       PCRE2_SIZE *ovector, uint32_t count) {
+    pm_scope_push();
     if (str && str == strada_regex_subject_pv && SS_FROM_PV(str)->len == subject_len) {
         /* the subject is a plain string's buffer: keep a reference (O(1), so a
          * //g loop is not O(length) per match); writers copy before changing
@@ -16026,6 +16121,7 @@ static void pm_record(const char *str, size_t subject_len, int utf8,
 }
 
 static void pm_build_captures(void) {
+    pm_have();
     if (pm_state.external || pm_state.cap_gen == pm_state.gen) return;
     if (last_regex_captures) { strada_decref(last_regex_captures); last_regex_captures = NULL; }
     StradaArray *captures = strada_array_new();
@@ -16051,6 +16147,7 @@ static void pm_build_captures(void) {
  * compiled pattern is guaranteed alive, and set named_gen == gen so this
  * is a no-op for them.) */
 static void pm_build_named(void) {
+    pm_have();
     if (pm_state.external || pm_state.named_gen == pm_state.gen) return;
     if (last_named_captures) { strada_decref(last_named_captures); last_named_captures = NULL; }
     StradaValue *nh = strada_value_alloc();
@@ -16060,6 +16157,7 @@ static void pm_build_named(void) {
 }
 
 static void pm_build_offsets(void) {
+    pm_have();
     if (pm_state.external || pm_state.off_gen == pm_state.gen) return;
     if (last_match_starts) { strada_decref(last_match_starts); last_match_starts = NULL; }
     if (last_match_ends)   { strada_decref(last_match_ends);   last_match_ends = NULL; }
@@ -16090,6 +16188,7 @@ static void pm_build_offsets(void) {
 }
 
 static void pm_build_prepost(void) {
+    pm_have();
     if (pm_state.external || pm_state.prepost_gen == pm_state.gen) return;
     if (last_prematch_sv)  { strada_decref(last_prematch_sv);  last_prematch_sv = NULL; }
     if (last_postmatch_sv) { strada_decref(last_postmatch_sv); last_postmatch_sv = NULL; }
@@ -16458,15 +16557,9 @@ static uint32_t strada_md_valid_pairs(const pcre2_code *re, pcre2_match_data *md
  * strada_pool_worker) or every exited thread leaks its set. The atexit
  * path reuses it for the main thread. */
 static void strada_regex_thread_cleanup(void) {
-    if (last_regex_captures) { strada_decref(last_regex_captures); last_regex_captures = NULL; }
-    if (last_named_captures) { strada_decref(last_named_captures); last_named_captures = NULL; }
-    if (last_prematch_sv) { strada_decref(last_prematch_sv); last_prematch_sv = NULL; }
-    if (last_postmatch_sv) { strada_decref(last_postmatch_sv); last_postmatch_sv = NULL; }
-    if (last_match_starts) { strada_decref(last_match_starts); last_match_starts = NULL; }
-    if (last_match_ends) { strada_decref(last_match_ends); last_match_ends = NULL; }
-    if (pm_state.shared_ss) { ss_decref(pm_state.shared_ss); pm_state.shared_ss = NULL; }
-    free(pm_state.own_buf); pm_state.own_buf = NULL; pm_state.subject = NULL; pm_state.subject_cap = 0;
-    free(pm_state.ovec_heap); pm_state.ovec_heap = NULL; pm_state.ovec_heap_cap = 0;
+    pm_chain_free(pm_cur); pm_cur = NULL;
+    pm_chain_free(pm_free_recs); pm_free_recs = NULL; pm_free_count = 0;
+    strada_pm_owner = -1;
     if (strada_md_cache && !strada_md_cache_busy) {
         pcre2_match_data_free(strada_md_cache);
         strada_md_cache = NULL;
@@ -16743,6 +16836,7 @@ static int regex_match_capture_re(const char *str, pcre2_code *re) {
         /* Compile failure — clear $1../%+ (matches the prior behavior); a bump
          * with named_gen==gen makes %+ build empty, cap_gen==gen leaves the
          * (now-NULL) captures so $1 reads undef. @-/@+/$`/$' keep prior. */
+        pm_scope_push();
         if (last_regex_captures) { strada_decref(last_regex_captures); last_regex_captures = NULL; }
         if (last_named_captures) { strada_decref(last_named_captures); last_named_captures = NULL; }
         if (++pm_state.gen == 0) pm_state.gen = 1;
@@ -17521,6 +17615,7 @@ void strada_set_captures_sv(StradaValue *match) {
     StradaArray *marr = match->value.av;
     if (marr->size < 3) return;
 
+    pm_scope_push();
     /* Clear old captures and set new ones */
     if (last_regex_captures) {
         strada_decref(last_regex_captures);
@@ -18189,6 +18284,11 @@ int strada_regex_match(const char *str, const char *pattern) {
 }
 
 /* Global storage for last regex captures */
+#undef last_regex_captures
+#undef last_prematch_sv
+#undef last_postmatch_sv
+#undef last_match_starts
+#undef last_match_ends
 static STRADA_TLS StradaValue *last_regex_captures = NULL;
 static STRADA_TLS StradaValue *last_prematch_sv = NULL;
 static STRADA_TLS StradaValue *last_postmatch_sv = NULL;
@@ -18914,6 +19014,11 @@ static void strada_subst_record_literal(const char *src, size_t src_len, int utf
                                         size_t off, size_t flen, int share) {
     (void)src; (void)src_len; (void)utf8; (void)off; (void)flen; (void)share;
 }
+/* no match state without PCRE2: only the levels are counted */
+typedef struct { int depth; } PmCtx;
+static void pm_ctx_swap(PmCtx *in, PmCtx *out) { out->depth = strada_pm_depth; strada_pm_depth = in->depth; in->depth = 0; }
+static void pm_ctx_drop(PmCtx *c) { c->depth = 0; }
+void strada_pm_pop_to(int depth) { (void)depth; }
 #endif /* HAVE_PCRE2 */
 
 /* String split - literal string delimiter (no regex) */
@@ -45322,6 +45427,7 @@ typedef struct StradaCoro {
     StradaStackFrame *exc_snap_saved;
     int exc_snap_depth_saved;
     StradaValue *error;             /* set when the task body threw */
+    PmCtx pm_task, pm_host;         /* match state, likewise */
     StradaValue *topic_saved;       /* the task's $_ while it is not running */
     StradaValue *host_topic;        /* the resumer's $_ while the task runs */
     StradaTopicHome topic_home_saved, host_topic_home;      /* what each stands for */
@@ -45475,6 +45581,7 @@ static int coro_local_resume(StradaLocalSave *stack, int depth, StradaValue **er
 
 /* Swap helpers: stash the live TLS segment and install another context's. */
 static int coro_ctx_install(StradaCoro *c, StradaValue **err_out) {
+    pm_ctx_swap(&c->pm_task, &c->pm_host);
     c->host_topic = strada_topic_tls;
     strada_topic_tls = c->topic_saved;
     c->topic_saved = NULL;
@@ -45549,6 +45656,7 @@ static int coro_ctx_install(StradaCoro *c, StradaValue **err_out) {
 
 static int coro_ctx_stash(StradaCoro *c, StradaValue **err_out) {
     int local_rc = 0;
+    pm_ctx_swap(&c->pm_host, &c->pm_task);
     if (strada_local_depth > 0) {
         int saved_ld = strada_local_depth;
         strada_local_need(saved_ld + STRADA_LOCAL_STACK_MAX);   /* room for a STORE that uses local */
@@ -45852,6 +45960,7 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
 
     if (coro_ctx_install(c, &swap_err) != 0) {
         c->state = prev_state;
+        pm_ctx_swap(&c->pm_host, &c->pm_task);
         c->topic_saved = strada_topic_tls;      /* hand the host its $_ back */
         strada_topic_tls = c->host_topic;
         c->host_topic = NULL;
@@ -45915,6 +46024,8 @@ StradaValue* strada_coro_resume(StradaValue *handle) {
         strada_pending_cleanup_overflow = 0;
         c->inflight_saved = 0;
         c->tmps_saved = 0;
+        pm_ctx_swap(&c->pm_host, &c->pm_task);
+        pm_ctx_drop(&c->pm_task);
         {   /* the task's $_ dies with it; the host gets its own back */
             StradaValue *task_topic = strada_topic_tls;
             StradaValue *task_home = strada_topic_home_tls.arr;
@@ -46074,7 +46185,7 @@ StradaValue* strada_coro_free(StradaValue *handle) {
         if (!c) return strada_new_int(0);
         if (c->state != 3 && c->cleanup_save) {
             for (int i = c->cleanup_saved - 1; i >= 0; i--) {
-                strada_cleanup_release(c->cleanup_save[i]);
+                if (!STRADA_PC_IS_PM(c->cleanup_save[i])) strada_cleanup_release(c->cleanup_save[i]);
             }
             c->cleanup_saved = 0;
         }
@@ -46113,6 +46224,7 @@ StradaValue* strada_coro_free(StradaValue *handle) {
             if (ls->home) strada_decref(ls->home);
         }
         free(c->local_save);
+        pm_ctx_drop(&c->pm_task);
         if (c->topic_saved) strada_decref(c->topic_saved);
         if (c->topic_home_saved.arr) strada_decref(c->topic_home_saved.arr);
         free(c->cleanup_save);

@@ -1447,6 +1447,31 @@ extern __thread StradaTryContext strada_try_stack[STRADA_MAX_TRY_DEPTH];
 extern __thread int strada_try_depth;
 #endif
 #endif
+/* The captures ($1, $&, captures()) belong to the function whose match set
+ * them: a function that contains a match takes a level on entry and gives it
+ * back on return. In a program with `try` the level is also on the cleanup
+ * stack (strada_pm_guard), for a throw. The first match that succeeds on a level
+ * puts the caller's state aside (pm_scope_push in the runtime); leaving the
+ * level brings it back. A function that matches nothing pays for the count. */
+void strada_pm_pop_to(int depth);
+int strada_pm_enter_fn(void);
+void strada_pm_leave_fn(int depth);
+void strada_pm_guard(int depth);
+#ifdef STRADA_TCC_COMPAT
+#define strada_pm_enter() strada_pm_enter_fn()
+#define strada_pm_leave(d) strada_pm_leave_fn(d)
+#else
+#ifdef STRADA_NO_TLS
+extern int strada_pm_depth, strada_pm_owner;
+#else
+extern __thread int strada_pm_depth, strada_pm_owner;
+#endif
+static inline int strada_pm_enter(void) { return strada_pm_depth++; }
+static inline void strada_pm_leave(int depth) {
+    strada_pm_depth = depth;
+    if (strada_pm_owner > depth) strada_pm_pop_to(depth);
+}
+#endif
 jmp_buf *strada_try_push_slot(void);   /* tcc-callable macro twins */
 int strada_try_pop_slot(void);
 StradaValue* strada_exception_trace_get(void);  /* core::exception_trace */

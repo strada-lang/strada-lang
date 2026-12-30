@@ -1,0 +1,75 @@
+# EXPECT: bob|ubob|name/name=bob|nameZ|fnamename|21bob|got boombob|12345bob|k=name|<a><b>bob|3name=bob|5bob|xbob|a1,b2,c3,bob|z1az2bbob|bob|bobbob|100000|88bob|22bob|4bob|7bob|55bob|w9w8bob
+# A function's matches are its own: when it returns (or throws) the caller has
+# the captures it had before the call, as in Perl. $1 was that of the last
+# match anywhere. (Perl prints 11111 where this says 12345: there a function
+# that calls itself loses the captures of the match it runs again.)
+use lib "lib";
+use Async::Loop;
+use Async::Task;
+package P;
+func new { return bless({ n => 1 }, "P"); }
+func m { my ($self, $s) = @_; if ($s =~ /(\d)(\d)/) { return $2 . $1; } return "none"; }
+func DESTROY { "dtor99" =~ /(9+)/; }
+package Hk;
+has rw int $n = 1;
+before "go" func(scalar $self) void { "hook6" =~ /(\d)/; }
+func go(scalar $self) int { return 4; }
+package main;
+func h(str $s) int { if ($s =~ /(\d+)/) { return 1; } return 0; }
+func ret1(str $s) str { $s =~ /(\w)(\w)/; return $1; }
+func reads() str { return $1 . "/" . $&; }
+func readthen(str $s) str { my $a = $1; $s =~ /(.)/; return $a . $1; }
+func fails(str $s) str { $s =~ /(zzz)/; return "f" . $1; }
+func thr(str $s) void { if ($s =~ /(\w+)/) { throw "got " . $1; } }
+func rec(int $n) str { if ($n == 0) { return ""; } ("k" . $n) =~ /(\d)/; my $r = rec($n - 1); return $r . $1; }
+func named(str $s) void { $s =~ /(?<a>\d)(?<b>\d)/; }
+func subst(str $s) str { $s =~ s/(\w)/<$1>/g; return $s; }
+func vd(str $s) int { my @x = ($s =~ /(\d)/g); return scalar(@x); }
+func cb($f) str { return $f->("c5"); }
+func lp() str { my $o = ""; my $s = "a1b2c3"; while ($s =~ /([a-z])(\d)/g) { h("99"); $o .= $1 . $2 . ","; } return $o; }
+func se() str { my $s = "a1b2"; $s =~ s/(\w)(\d)/ret1("zy") . $2 . $1/ge; return $s; }
+func many() str { my $p = "(.)" x 40; ("x" x 50) =~ /$p/; return $40; }
+# a catch, and the end of a `local`, leave the function's own match alone
+func own_local() str { our $g = 1; "lo7" =~ /(\d)/; { local $g = 2; "in88" =~ /(\d+)/; } return $1; }
+func own_try() str { "own1" =~ /(\d)/; try { "in22" =~ /(\d+)/; thr("x"); } catch ($e) { return $1; } return "?"; }
+func cret(str $s) int {
+    $s =~ /(\d)/;
+    __C__ { return strada_new_int(7); }
+    return 0;
+}
+async func as(str $s) str { $s =~ /(\d+)/; return $1; }
+func tasks() str {
+    my @o = ();
+    my $l = Async::Loop::new();
+    foreach my $n (9, 8) {
+        $l->spawn(func () {
+            ("w" . $n) =~ /(\w)(\d)/;
+            Async::Task::sleep(5 * $n);
+            h("33");
+            push(@o, $1 . $2);
+        });
+    }
+    $l->run();
+    return join("", reverse(@o));
+}
+func main() int {
+    "name=bob" =~ /(?<k>\w+)=(\w+)/;
+    my @o = ();
+    h("x42"); push(@o, $2);
+    push(@o, ret1("uv") . $2, reads(), readthen("Z"), fails("q") . $1);
+    push(@o, P::new()->m("12") . $2);
+    try { thr("boom"); } catch ($e) { push(@o, $e . $2); }
+    push(@o, rec(5) . $2); named("12"); my %n = named_captures(); push(@o, join(",", map { $_ . "=" . $n{$_}; } sort(keys(%n))));
+    push(@o, subst("ab") . $2); push(@o, vd("123") . $&);
+    push(@o, cb(func ($s) { $s =~ /(\d)/; return $1; }) . $2);
+    push(@o, many() . $2, lp() . $2, se() . $2);
+    { my $p = P::new(); } push(@o, $2);
+    push(@o, join("", map { h($_); $2 } (1, 2)));
+    { my $big = "w=" . ("y" x 100000); if ($big =~ /=(y+)/) { h("5"); push(@o, length($1)); } }
+    "name=bob" =~ /(?<k>\w+)=(\w+)/;
+    push(@o, own_local() . $2, own_try() . $2, Hk::new()->go() . $2, cret("c5") . $2);
+    push(@o, await as("t55") . $2);
+    push(@o, tasks() . $2);
+    say(join("|", @o));
+    return 0;
+}

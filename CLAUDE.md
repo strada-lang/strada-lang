@@ -2364,7 +2364,7 @@ Thread pool backend (default 4 workers). Functions: `async::all()`, `async::race
 - `thread::tls_set/tls_get/tls_exists/tls_delete($name, ...)` — per-thread named values, freed at thread exit.
 - **`Async::Scope`** (lib) — structured concurrency: `$scope->spawn($fn)` / `$scope->wait()` joins all, and a failure cancels the remaining siblings and rethrows. **`Async::Actor`** (lib) — message-driven actors: `tell` (fire-and-forget), `ask` (round-trip), strictly ordered handling, `stop` drains.
 
-**Event loop + green tasks (2026-06, EXPERIMENTAL — branch `async-eventloop`):** `Async::Loop` (epoll reactor: `watch`/`unwatch`/`timer_after`/`run`/`stop`) + `Async::Task` (green tasks via `$loop->spawn`: `Async::Task::recv/send/accept/sleep` look blocking but park stackful ucontext coroutines; outside a task they fall back to blocking). `async::io_wait($fd, "r"/"w", $ms)` returns a future completed by a dedicated poller thread. Runtime primitives: `core::epoll_*`, `core::eventfd*`, `core::socket_try_recv/try_send/try_accept`, `core::mono_ms`, `core::coro_*` (compiled-only). Linux-only, configure-gated (`--without-epoll`); see **docs/EVENT_LOOP.md**. try/catch works inside tasks including across suspensions (the runtime swaps per-context try/cleanup/trace stacks at every switch); uncaught task exceptions are contained at the task boundary (`on_task_error`, default warn). Multiple watchers per fd (subscription ids, union masks). `Async::Task::connect/readline` + optional timeouts on recv/accept/connect; task sockets get TCP_NODELAY. Backends: epoll (Linux) or poll(2) (any POSIX) behind one internal `evb_*` API — the suite passes on both. `Async::TaskSSL` runs TLS handshake/IO over tasks (parks on WANT_READ/WANT_WRITE; `lib/ssl.strada` gained non-blocking primitives + `link_lib` auto-linking). Hostname resolution runs off-loop (`async::resolve`). Remaining caveats: regex state is per-OS-thread (capture before suspending); one loop = one OS thread. Valgrind-clean including a 100-connection echo stress (the once-suspected per-park leak was a pre-existing `strada_socket_close` bug — it discarded `strada_socket_flush`'s owned return, one SV per connection close — fixed here; `STRADA_RC_TRACE` refcount-trace hook retained in `strada_runtime.h` for future hunts). Coroutine context switches swap the per-thread pending-cleanup and call-trace stacks (`coro_ctx_install/stash` in the runtime).
+**Event loop + green tasks (2026-06, EXPERIMENTAL — branch `async-eventloop`):** `Async::Loop` (epoll reactor: `watch`/`unwatch`/`timer_after`/`run`/`stop`) + `Async::Task` (green tasks via `$loop->spawn`: `Async::Task::recv/send/accept/sleep` look blocking but park stackful ucontext coroutines; outside a task they fall back to blocking). `async::io_wait($fd, "r"/"w", $ms)` returns a future completed by a dedicated poller thread. Runtime primitives: `core::epoll_*`, `core::eventfd*`, `core::socket_try_recv/try_send/try_accept`, `core::mono_ms`, `core::coro_*` (compiled-only). Linux-only, configure-gated (`--without-epoll`); see **docs/EVENT_LOOP.md**. try/catch works inside tasks including across suspensions (the runtime swaps per-context try/cleanup/trace stacks at every switch); uncaught task exceptions are contained at the task boundary (`on_task_error`, default warn). Multiple watchers per fd (subscription ids, union masks). `Async::Task::connect/readline` + optional timeouts on recv/accept/connect; task sockets get TCP_NODELAY. Backends: epoll (Linux) or poll(2) (any POSIX) behind one internal `evb_*` API — the suite passes on both. `Async::TaskSSL` runs TLS handshake/IO over tasks (parks on WANT_READ/WANT_WRITE; `lib/ssl.strada` gained non-blocking primitives + `link_lib` auto-linking). Hostname resolution runs off-loop (`async::resolve`). Remaining caveats: one loop = one OS thread. Valgrind-clean including a 100-connection echo stress (the once-suspected per-park leak was a pre-existing `strada_socket_close` bug — it discarded `strada_socket_flush`'s owned return, one SV per connection close — fixed here; `STRADA_RC_TRACE` refcount-trace hook retained in `strada_runtime.h` for future hunts). Coroutine context switches swap the per-thread pending-cleanup and call-trace stacks (`coro_ctx_install/stash` in the runtime).
 
 **Global interpreter lock (2026-11-21/22; on by default, building with `--no-gil` leaves it out)**: threads share data
 and nothing in the runtime locks arrays, hashes or variables, so two threads
@@ -6156,6 +6156,27 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `t/separate_compile_test/run.sh` T45.
 - `length shift`, `defined shift`, `lc pop` parse. Test
   `named_unary_before_shift`.
+- **A function's matches are its own (2026-12-30, the user's decision)**: `$1`,
+  `$&`, `captures()` are the caller's again when a function, method or closure
+  returns or throws (they were those of the last match in the thread). Test
+  `captures_belong_to_the_function`, leak test `test_function_captures`.
+  - Compiled: the parser marks a function with a match in its own body
+    (`has_rx`, `parser_note_rx`: anything new that sets captures must call it).
+    Such a function emits `strada_pm_enter()` / `strada_pm_leave(d)` (a level
+    number; `emit_stack_pop` leaves). The first successful match on a level
+    pushes a `PmState` record (`pm_scope_push`: call it before writing the
+    state); in a program with `try` the level is also an entry of the cleanup
+    stack (`strada_pm_guard`), which a throw unwinds. Other
+    functions' C is unchanged. A module object built before this change leaves
+    its matches with the caller, as it did.
+  - VM: before a call's first match the caller's captures go on the frame's list
+    of saved locals (`VMGlobalSave.rx`, `vm_rx_scope`), at the bottom, so that a
+    catch or the end of a `local` does not undo the function's own match.
+  - A green task has its own state (`pm_ctx_swap`).
+  - Kept: the end of a block inside a function restores nothing (Perl does).
+  - Cost: a call whose match fails or is not reached 15-18 instructions
+    compiled, none in the VM; one whose match succeeds about 130-165 compiled,
+    195 in the VM.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

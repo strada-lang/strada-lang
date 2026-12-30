@@ -92,8 +92,8 @@ event loop ping-ponging small messages is Nagle's worst case).
   runtime swaps the per-context try/cleanup/call-trace stacks at every
   switch (the jmp_bufs target frames on the persistent coro stack, so they
   stay valid while parked).
-- **Capture regex results before suspending** — `$1`/`captures()` are
-  per-OS-thread and another task may match in between.
+- **Each task has its own match state** — `$1`/`captures()` are still those of
+  the task's last match after it was suspended.
 - **One loop, one OS thread.** Tasks belong to the thread that created
   them, and calling `watch`/`timer_after`/`spawn` from another thread is
   unsupported (no locking; no wakeup of a loop parked in `epoll_wait`).

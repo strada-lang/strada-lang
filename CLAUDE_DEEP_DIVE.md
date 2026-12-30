@@ -4606,3 +4606,18 @@ function is left and across compile units.
   tokens can change `$_` (`parser_may_write_topic`); `main` is left out. A
   write as a statement gets `__topic_put();` behind it, any other becomes
   `__topic_put(WRITE)`. `tp_program` runs before `ctx_mark_program`.
+
+## Match state per function (2026-12-30)
+
+`PmState` (strada_runtime.c) is one match: subject, offsets and what was built
+from them. `pm_cur` is the record in use; `prev` leads to those of the callers.
+`strada_pm_depth` counts the running functions that contain a match,
+`strada_pm_owner` is the level `pm_cur` belongs to (-1: no record yet). Reading
+needs no level: a function that has not matched yet sees its caller's captures.
+Writing calls `pm_scope_push()` first, which takes a new record when the current
+one belongs to an outer level. `strada_pm_leave(d)` sets the depth and drops the
+records above it (kept for reuse with their buffers, at most 32).
+
+In the VM the same is one entry of `vm->global_saves` per frame, made by
+`vm_rx_scope` at `frame->global_save_depth`; the handlers of the frame move up
+by one. Every way out of a frame unwinds that list already.

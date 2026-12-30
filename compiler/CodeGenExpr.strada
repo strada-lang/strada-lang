@@ -10434,6 +10434,8 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
 
     scope_push($cg);
     prescan_goto_labels($cg, $expr->{"body"}->{"statements"}, 1, 0);
+    my int $saved_fn_pm = $cg->{"fn_pm"} + 0;
+    my str $anon_pm_c = pm_enter_c($cg, $expr);
 
     if (func_body_has_local($anon_body) == 1) {
         emit_indent($cg);
@@ -10530,10 +10532,13 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     if ($expr->{"c_block_returns"}) {
         $def = $def . "    int __fn_cmark = strada_cleanup_mark(); (void)__fn_cmark;\n";
     }
+    $def = $def . $anon_pm_c;
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         $def = $def . "    size_t __fn_tmps_mark = " . tm_mark($cg) . ";\n    (void)__fn_tmps_mark;\n";
     }
     $def = $def . $body_content;
+    $def = $def . pm_leave_c($cg);
+    $cg->{"fn_pm"} = $saved_fn_pm;
 
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         $def = $def . "    " . tm_free($cg) . "(__fn_tmps_mark);\n";

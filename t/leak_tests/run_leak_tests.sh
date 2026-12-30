@@ -83,6 +83,7 @@ TESTS=(
     "test_digest_sha"
     "test_list_match_pattern_value"
     "test_map_block_values"
+    "test_function_captures"
     "test_digest_md5"
     "test_crypt"
     "test_random"

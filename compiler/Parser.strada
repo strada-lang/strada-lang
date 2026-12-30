@@ -698,6 +698,21 @@ func parser_note_logic(scalar $parser, scalar $node) void {
     $bi->{"lg"} = $bi->{"lg"} + 1;
 }
 
+# Something that sets the captures ($1, $&) was read: the function it is in
+# keeps its caller's (has_rx; gen_function takes a level, strada_pm_enter)
+func parser_note_rx(scalar $parser) void {
+    my scalar $bi = parser_bi($parser);
+    $bi->{"rx_seen"} = $bi->{"rx_seen"} + 1;
+}
+
+# After a function's body: does it hold a match of its own? A nested
+# function's matches are not its, so the count goes back.
+func parser_stamp_rx(scalar $parser, scalar $fn, int $before) void {
+    my scalar $bi = parser_bi($parser);
+    if (($bi->{"rx_seen"} + 0) != $before) { $fn->{"has_rx"} = 1; }
+    $bi->{"rx_seen"} = $before;
+}
+
 func parser_note_call(scalar $parser, scalar $call) void {
     my int $got = $call->{"arg_count"} + 0;
     my scalar $bi = parser_bi($parser);
@@ -707,6 +722,7 @@ func parser_note_call(scalar $parser, scalar $call) void {
     if ($name eq "bless") {
         $bi->{"bless_seen"} = $bi->{"bless_seen"} + 1;
     }
+    if ($name eq "match" || $name eq "replace" || $name eq "replace_all") { parser_note_rx($parser); }
     # A bare builtin name is the builtin whatever the program defines: the
     # node says so (`bi_bare`; the VM then never looks for a function of
     # the program). `main::NAME` of such a name is noted: it goes back to
@@ -2290,7 +2306,9 @@ func parse_anon_func_args(scalar $parser, int $line) scalar {
     $parser->{"fn_ret_dyn"} = 1;
     my int $outer_main = $parser->{"in_main"} + 0;
     $parser->{"in_main"} = 0;
+    my int $rx_before = parser_bi($parser)->{"rx_seen"} + 0;
     $na->{"body"} = parse_fn_block($parser);
+    parser_stamp_rx($parser, $na, $rx_before);
     $parser->{"in_main"} = $outer_main;
     $parser->{"fn_ret_dyn"} = $na_outer_dyn;
     if ($parser->{"c_ret_seen"}) { $na->{"c_block_returns"} = 1; }
@@ -2409,7 +2427,9 @@ func parse_anon_func(scalar $parser, int $line) scalar {
     if ($anon->{"return_type"} != TYPE_ARRAY() && $anon->{"return_type"} != TYPE_HASH() && $anon->{"return_type"} != TYPE_VOID()) { $parser->{"fn_ret_one"} = 1; }
     my int $outer_main = $parser->{"in_main"} + 0;
     $parser->{"in_main"} = 0;
+    my int $rx_before = parser_bi($parser)->{"rx_seen"} + 0;
     $anon->{"body"} = parse_fn_block($parser);
+    parser_stamp_rx($parser, $anon, $rx_before);
     $parser->{"in_main"} = $outer_main;
     parser_param_defaults($parser, $anon, "__ANON__", 0);
     parser_slurpy_params($anon, "__ANON__");
@@ -3903,6 +3923,7 @@ func parse_primary(scalar $parser) scalar {
         my scalar $regex = ast_new_str_literal($tok->{"pattern"});
         $regex->{"is_regex"} = 1;
         rx_note_elems($parser, $regex, "" . $regex->{"value"}, $tok->{"line"} + 0);
+        parser_note_rx($parser);
         $regex->{"regex_flags"} = $tok->{"flags"};
         return $regex;
     }
@@ -5297,6 +5318,7 @@ func subst_repl_expr(scalar $parser, str $r, int $line) scalar {
 func parse_binding(scalar $parser, scalar $left, str $op) scalar {
         my scalar $right_tok = parser_current($parser);
         my str $right_type = $right_tok->{"type"};
+        if ($right_type ne "TR_LITERAL") { parser_note_rx($parser); }
 
         if ($right_type eq "REGEX_LITERAL") {
             parser_advance($parser);
@@ -6208,7 +6230,9 @@ func parse_named_body(scalar $parser, scalar $fn, int $params) void {
     my int $outer_main = $parser->{"in_main"} + 0;
     $parser->{"in_main"} = 0;
     if ("" . $fn->{"name"} eq "main") { $parser->{"in_main"} = 1; }     # nobody's callee
+    my int $rx_before = parser_bi($parser)->{"rx_seen"} + 0;
     $fn->{"body"} = parse_fn_block($parser);
+    parser_stamp_rx($parser, $fn, $rx_before);
     $parser->{"in_main"} = $outer_main;
     if ($params == 1) {
         parser_param_defaults($parser, $fn, "" . $fn->{"name"}, 1);
@@ -8970,6 +8994,7 @@ func extern_split_body(scalar $fn, str $c_pkg) scalar {
     $impl->{"body"} = $fn->{"body"};
     $impl->{"line"} = $fn->{"line"};
     if ($fn->{"c_block_returns"}) { $impl->{"c_block_returns"} = 1; }
+    if ($fn->{"has_rx"}) { $impl->{"has_rx"} = 1; }
     if ($fn->{"has_lg"}) { $impl->{"has_lg"} = 1; }
     if ($fn->{"ret_never_list"}) { $impl->{"ret_never_list"} = 1; }
     $impl->{"package"} = $fn->{"package"};

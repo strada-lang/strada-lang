@@ -33,9 +33,7 @@
 # timer_after/spawn from another thread is unsupported (no locking, and no
 # wakeup of a loop blocked in epoll_wait).
 #
-# Remaining task caveat: capture regex results before suspending — match
-# state ($1/captures()) is per-OS-thread and another task may match in
-# between.
+# Match state ($1/captures()) is per task: it is unchanged after a suspension.
 #
 # Scheduling policy lives entirely here; the runtime only provides epoll
 # wrappers and ucontext switching. Backend: epoll on Linux, poll(2)

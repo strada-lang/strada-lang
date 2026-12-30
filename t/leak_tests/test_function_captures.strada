@@ -1,0 +1,29 @@
+# The caller's match state put aside while a function has one of its own:
+# returns, exceptions, recursion past the reuse list, named groups, many
+# groups, large subjects, green tasks (finished and dropped while parked).
+use lib "lib";
+use Async::Loop;
+use Async::Task;
+func deep(int $n) str { if ($n == 0) { return ""; } ("k" . $n) =~ /(?<d>\d+)/; my str $r = deep($n - 1); my %h = named_captures(); return $h{"d"} . $1; }
+func thr(str $s) void { if ($s =~ /(\w+)/) { throw "got " . $1; } }
+func big(int $n) int { my str $s = "a" . ("b" x $n); $s =~ /a(b+)/; $s .= "c"; return length($1); }
+func many() str { my str $p = "(.)" x 60; ("x" x 80) =~ /$p/; return $60; }
+func subst(str $s) str { $s =~ s/(\w)/lc($1) . "."/ge; return $s; }
+func main() int {
+    "outer 1" =~ /(\w+) (\d)/;
+    for (my int $i = 0; $i < 20; $i++) {
+        deep(50); big(200000); big(10); many(); subst("ABC" . $i);
+        try { thr("w" . $i); } catch ($e) { my $x = $e . $1; }
+        my $f = func ($s) { $s =~ /(.)/; throw $1; };
+        try { $f->("q" . $i); } catch ($e) { my $x = $e . $&; }
+    }
+    my $l = Async::Loop::new();
+    foreach my $n (1, 2, 3) {
+        $l->spawn(func () { ("t" . $n) =~ /(?<z>\d)/; deep(3); Async::Task::sleep($n == 3 ? 5000 : 2); my $x = $1; });
+    }
+    $l->timer_after(40, func () { $l->stop(); });
+    $l->run();
+    my @w = async::map(func ($x) { ("n" . $x) =~ /(\d+)/; deep(3); return $1; }, [1, 2, 3, 4], 2);
+    say($1 . $2);
+    return 0;
+}

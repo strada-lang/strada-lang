@@ -3559,7 +3559,32 @@ func emit_indent(scalar $cg) void {
 }
 
 # Emit stack_pop if stack/recursion tracking is enabled for this function
+# A function that contains a match keeps its caller's captures: it takes a
+# level at entry (fn_pm; strada_pm_enter in the runtime header) and leaves
+# it wherever the call frame is popped.
+func pm_enter_c(scalar $cg, scalar $fn) str {
+    $cg->{"fn_pm"} = 0;
+    if (!$fn->{"has_rx"}) { return ""; }
+    $cg->{"fn_pm"} = 1;
+    # a throw through the function leaves the level as well
+    if (cleanup_push_useful($cg) == 1) {
+        $cg->{"fn_pm"} = 2;
+        return "int __pm_d = strada_pm_enter(); strada_pm_guard(__pm_d);\n";
+    }
+    return "int __pm_d = strada_pm_enter();\n";
+}
+
+func pm_leave_c(scalar $cg) str {
+    if ($cg->{"fn_pm"} == 1) { return "strada_pm_leave(__pm_d);\n"; }
+    if ($cg->{"fn_pm"} == 2) { return "strada_cleanup_pop(); strada_pm_leave(__pm_d);\n"; }
+    return "";
+}
+
 func emit_stack_pop(scalar $cg) void {
+    if ($cg->{"fn_pm"} > 0) {
+        emit_indent($cg);
+        emit($cg, pm_leave_c($cg));
+    }
     if ($cg->{"func_tracks_depth"} == 1) {
         emit_indent($cg);
         emit($cg, "strada_stack_pop_il();\n");
@@ -3571,13 +3596,16 @@ func emit_stack_pop(scalar $cg) void {
 
 # Emit inline stack_pop (no indent, for use in single-line statements)
 func emit_stack_pop_inline(scalar $cg) str {
+    my str $pml = "";
+    if ($cg->{"fn_pm"} == 1) { $pml = " strada_pm_leave(__pm_d);"; }
+    if ($cg->{"fn_pm"} == 2) { $pml = " strada_cleanup_pop(); strada_pm_leave(__pm_d);"; }
     if ($cg->{"func_tracks_depth"} == 1) {
-        return " strada_stack_pop_il();";
+        return $pml . " strada_stack_pop_il();";
     }
     if ($cg->{"func_tracks_depth"} == 2) {
-        return " strada_depth_pop_il();";
+        return $pml . " strada_depth_pop_il();";
     }
-    return "";
+    return $pml;
 }
 
 func ast_is_leaf_node_type(int $t) int {

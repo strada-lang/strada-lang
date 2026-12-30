@@ -4800,9 +4800,11 @@ func gen_statement_body(scalar $cg, scalar $stmt) void {
         # through them (a crash). The locals' values are not released: the
         # block may be returning one of them.
         my int $c_guard = 0;
+        my str $c_pm = "";
+        if ($cg->{"fn_pm"} > 0) { $c_pm = "strada_pm_leave(__pm_d), "; }
         if (length("" . $cg->{"c_ret_mark"}) > 0 && index($code, "return") >= 0) { $c_guard = 1; }
         if ($c_guard == 1) {
-            emit($cg, "\n#define return for (strada_cblock_leave(" . $cg->{"c_ret_mark"} . ", " . ($cg->{"func_tracks_depth"} + 0) . ");;) return\n");
+            emit($cg, "\n#define return for (" . $c_pm . "strada_cblock_leave(" . $cg->{"c_ret_mark"} . ", " . ($cg->{"func_tracks_depth"} + 0) . ");;) return\n");
         }
         emit($cg, $code);
         if ($c_guard == 1) { emit($cg, "\n#undef return\n"); }
@@ -4929,6 +4931,7 @@ func gen_function_ends_with_return_else(scalar $cg, int $ret_type_id, str $name)
     if ($ret_type_id == TYPE_VOID() && $cg->{"fn_has_tmps_mark"} == 1) {
         emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
     }
+    if ($ret_type_id == TYPE_VOID()) { emit($cg, pm_leave_c($cg)); }
     if ($ret_type_id == TYPE_VOID() && $cg->{"func_tracks_depth"} == 1) {
         emit($cg, "strada_stack_pop_il();\n");
     } elsif ($ret_type_id == TYPE_VOID() && $cg->{"func_tracks_depth"} == 2) {
@@ -4939,6 +4942,7 @@ func gen_function_ends_with_return_else(scalar $cg, int $ret_type_id, str $name)
         if ($cg->{"fn_has_tmps_mark"} == 1) {
             emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
         }
+        emit($cg, pm_leave_c($cg));
         if ($cg->{"func_tracks_depth"} == 1) {
             emit($cg, "strada_stack_pop_il();\n");
         } elsif ($cg->{"func_tracks_depth"} == 2) {
@@ -5021,6 +5025,7 @@ func gen_function(scalar $cg, scalar $fn) void {
     # Special case for main
     if ($name eq "main") {
         $cg->{"in_main"} = 1;
+        $cg->{"fn_pm"} = 0;
         $cg->{"c_ret_is_sv"} = 0;
         $cg->{"has_local"} = 0;
         reset_type_vars($cg);
@@ -5496,6 +5501,7 @@ func gen_function(scalar $cg, scalar $fn) void {
             emit($cg, "    int __fn_cmark = strada_cleanup_mark(); (void)__fn_cmark;\n");
             $cg->{"c_ret_mark"} = "__fn_cmark";
         }
+        emit($cg, pm_enter_c($cg, $fn));
 
         # Store current function name for profiling exit in return statements
         $cg->{"current_func_name"} = $name;
@@ -5940,6 +5946,8 @@ func gen_async_function(scalar $cg, scalar $fn) void {
         emit($cg, "(void)__fn_tmps_mark;\n");
     }
     prescan_goto_labels($cg, $async_body->{"statements"}, 1, 0);
+    my int $saved_fn_pm = $cg->{"fn_pm"} + 0;
+    emit($cg, pm_enter_c($cg, $fn));
     if (func_body_has_local($async_body) == 1) {
         emit_indent($cg);
         emit($cg, "int __local_saved_depth = strada_local_depth_get();\n");
@@ -6014,6 +6022,8 @@ func gen_async_function(scalar $cg, scalar $fn) void {
         emit_indent($cg);
         emit($cg, "strada_local_restore_to(__local_saved_depth);\n");
     }
+    emit($cg, pm_leave_c($cg));
+    $cg->{"fn_pm"} = $saved_fn_pm;
     if ($cg->{"fn_has_tmps_mark"} == 1) {
         emit_indent($cg);
         emit($cg, tm_free($cg) . "(__fn_tmps_mark);\n");
@@ -6663,6 +6673,7 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
             my hash %empty_b_goto_pd = ();
             $cg->{"predeclared_goto_vars"} = \%empty_b_goto_pd;
             $cg->{"has_local"} = 0;
+            $cg->{"fn_pm"} = 0;
             $cg->{"c_ret_is_sv"} = 0;
             $cg->{"ret_is_int"} = 0;
             $cg->{"ret_is_num"} = 0;
@@ -6706,6 +6717,7 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
                 emit($cg, "    strada_local_restore_to(__local_saved_depth);\n");
             }
             $cg->{"has_local"} = 0;
+            $cg->{"fn_pm"} = 0;
             $cg->{"func_has_try"} = 0;
             $cg->{"func_has_goto"} = 0;
             emit($cg, "}\n\n");
@@ -6741,6 +6753,7 @@ func gen_program_begin_block_count(scalar $cg, int $end_block_count, int $begin_
             my hash %empty_e_goto_pd = ();
             $cg->{"predeclared_goto_vars"} = \%empty_e_goto_pd;
             $cg->{"has_local"} = 0;
+            $cg->{"fn_pm"} = 0;
             $cg->{"c_ret_is_sv"} = 0;
             $cg->{"ret_is_int"} = 0;
             $cg->{"ret_is_num"} = 0;

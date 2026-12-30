@@ -1002,6 +1002,10 @@ if ($text =~ /(\w+)\s+(\d+)/) {
 }
 ```
 
+A function's matches are its own, as in Perl: when it returns, or an exception
+leaves it, its caller has the captures it had before the call. Return what the
+caller needs (`return $1;`).
+
 Match modifiers:
 - `i` — case insensitive
 - `g` — global (all matches)

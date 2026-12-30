@@ -1224,6 +1224,7 @@ typedef struct {
     int64_t arr_idx;   /* main::_: with home, the element $_ stood for */
     VMValue home;
     uint32_t home_gen;
+    struct VMRxSave *rx;   /* the caller's captures (vm_rx_scope), restored like a local */
 } VMGlobalSave;
 
 /* Native function pointer (for import_lib) */
@@ -1471,6 +1472,7 @@ typedef struct VM {
     int rx_lazy;
     uint8_t rx_subj_utf8;
     void *rx_name_re;        /* pcre2_code with a name table, or NULL */
+    struct VMRxSave *rx_free;   /* unused VMRxSave nodes */
     char *rl_buf;            /* getline() buffer for <$fh> */
     size_t rl_cap;
     /* DESTROY at the last reference (vm_dz_* in vm.c). Tracked objects no

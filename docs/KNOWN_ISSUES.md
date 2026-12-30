@@ -39,19 +39,11 @@ removes it, for one line and for `my @lines = <$fh>`.
 - `use P5;` has Perl's way: `P5::line($fh)` and `P5::lines($fh)` keep the line
   ends.
 
-### `$1` after a function call
+### `$1` after a block
 
-The captures (`$1`, `$&`, `captures()`) are those of the last successful match
-in the thread, wherever it ran. In Perl a function's matches are gone when it
-returns, and so are those of a block. Store what you need before you call
-something:
-
-```strada
-if ($line =~ /(\w+)=(\w+)/) {
-    my ($key, $value) = ($1, $2);     # clean() may match something itself
-    $h{clean($key)} = $value;
-}
-```
+A function's matches are gone when it returns, as in Perl. Those of a block
+inside the function are not: Perl brings the earlier captures back at the end of
+an `if` body, a loop body or a `try`; Strada keeps the last match's.
 
 ### Leaving a `do { }` value in the middle of an expression
 

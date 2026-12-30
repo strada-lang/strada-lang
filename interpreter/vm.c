@@ -4221,6 +4221,27 @@ static void vm_pools_free_all(VM *vm) {
     }
 }
 
+/* The captures belong to the function whose match set them (Perl): before the
+ * first successful match of a call, the caller's captures go on the frame's
+ * list of saved locals, which every way of leaving a frame unwinds. */
+typedef struct VMRxSave {
+    struct VMRxSave *next;
+    char *subj;
+    size_t subj_len, subj_cap;
+    size_t *ov;
+    int ov_cap, count, lazy, ngroups, hw;
+    uint8_t subj_u8;
+    char **caps, **names;       /* hw entries each, when hw > 0 */
+    size_t *lens;
+    uint8_t *u8s;
+} VMRxSave;
+
+static void vm_rx_save_node_free(VMRxSave *n) {
+    for (int i = 0; i < n->hw; i++) { free(n->caps[i]); free(n->names[i]); }
+    if (n->hw > 0) { free(n->caps); free(n->names); free(n->lens); free(n->u8s); }
+    free(n->subj); free(n->ov); free(n);
+}
+
 void vm_free(VM *vm) {
     if (!vm) return;
     if (__sync_sub_and_fetch(&vm->refcount, 1) > 0) return;
@@ -4308,6 +4329,7 @@ void vm_free(VM *vm) {
     for (int i = 0; i < vm->global_save_count; i++) {
         free(vm->global_saves[i].name);
         free(vm->global_saves[i].hash_key);
+        if (vm->global_saves[i].rx) vm_rx_save_node_free(vm->global_saves[i].rx);
     }
     free(vm->global_saves);
     for (int i = 0; i < VM_RX_MAX; i++) {
@@ -4315,6 +4337,7 @@ void vm_free(VM *vm) {
         free(vm->regex_capture_names[i]);
     }
     free(vm->rx_subj);
+    while (vm->rx_free) { VMRxSave *rn = vm->rx_free; vm->rx_free = rn->next; vm_rx_save_node_free(rn); }
     free(vm->rl_buf);
     free(vm->script_name);
     vm_method_cache_clear(vm);
@@ -4551,7 +4574,91 @@ static inline void vm_write_val(FILE *fp, VMValue v, int with_nl) {
     if (with_nl) fputc('\n', fp);
 }
 
+static __attribute__((noinline)) VMRxSave *vm_rx_take(VM *vm) {
+    if (vm->rx_lazy && vm->rx_name_re) vm_rx_materialize(vm);   /* the pattern may leave the cache */
+    VMRxSave *n = vm->rx_free;
+    if (n) vm->rx_free = n->next;
+    else n = calloc(1, sizeof(VMRxSave));
+    n->next = NULL;
+    char *b = n->subj; size_t bc = n->subj_cap;
+    n->subj = vm->rx_subj; n->subj_cap = vm->rx_subj_cap; n->subj_len = vm->rx_subj_len;
+    vm->rx_subj = b; vm->rx_subj_cap = bc; vm->rx_subj_len = 0;
+    n->count = vm->rx_count; n->lazy = vm->rx_lazy; n->ngroups = vm->regex_ngroups;
+    n->subj_u8 = vm->rx_subj_utf8;
+    if (n->count > n->ov_cap) {
+        n->ov_cap = n->count < 8 ? 8 : n->count;
+        n->ov = realloc(n->ov, sizeof(size_t) * 2 * (size_t)n->ov_cap);
+    }
+    for (int i = 0; i < 2 * n->count; i++) n->ov[i] = vm->rx_ov[i];
+    int hw = vm->regex_hw < VM_RX_MAX ? vm->regex_hw : VM_RX_MAX;
+    n->hw = hw;
+    if (hw > 0) {
+        size_t k = (size_t)hw;
+        n->caps = malloc(k * sizeof(char *)); n->names = malloc(k * sizeof(char *));
+        n->lens = malloc(k * sizeof(size_t)); n->u8s = malloc(k);
+        memcpy(n->caps, vm->regex_captures, k * sizeof(char *));
+        memcpy(n->names, vm->regex_capture_names, k * sizeof(char *));
+        memcpy(n->lens, vm->regex_capture_len, k * sizeof(size_t));
+        memcpy(n->u8s, vm->regex_capture_utf8, k);
+        memset(vm->regex_captures, 0, k * sizeof(char *));
+        memset(vm->regex_capture_names, 0, k * sizeof(char *));
+    }
+    vm->rx_lazy = 0; vm->rx_count = 0; vm->rx_name_re = NULL;
+    vm->regex_ngroups = 0; vm->regex_hw = 0;
+    return n;
+}
+
+static void vm_rx_clear(VM *vm);
+static __attribute__((noinline)) void vm_rx_put(VM *vm, VMRxSave *n) {
+    if (vm->regex_hw > 0 || vm->rx_name_re) vm_rx_clear(vm);
+    char *b = vm->rx_subj; size_t bc = vm->rx_subj_cap;
+    vm->rx_subj = n->subj; vm->rx_subj_cap = n->subj_cap; vm->rx_subj_len = n->subj_len;
+    n->subj = b; n->subj_cap = bc;
+    vm->rx_count = n->count; vm->rx_lazy = n->lazy; vm->regex_ngroups = n->ngroups;
+    vm->rx_subj_utf8 = n->subj_u8;
+    for (int i = 0; i < 2 * n->count; i++) vm->rx_ov[i] = n->ov[i];
+    if (n->hw > 0) {
+        size_t k = (size_t)n->hw;
+        memcpy(vm->regex_captures, n->caps, k * sizeof(char *));
+        memcpy(vm->regex_capture_names, n->names, k * sizeof(char *));
+        memcpy(vm->regex_capture_len, n->lens, k * sizeof(size_t));
+        memcpy(vm->regex_capture_utf8, n->u8s, k);
+        free(n->caps); free(n->names); free(n->lens); free(n->u8s);
+        vm->regex_hw = n->hw;
+        n->hw = 0;
+    }
+    if (n->subj_cap > 65536) { free(n->subj); n->subj = NULL; n->subj_cap = 0; }
+    n->next = vm->rx_free; vm->rx_free = n;
+}
+
+static __attribute__((noinline)) void vm_rx_scope_push(VM *vm, int d) {
+    if (vm->global_save_count >= vm->global_save_cap) vm_global_saves_grow(vm);
+    /* below the frame's own locals: a catch or the end of a block that
+     * undoes those must not undo the function's match */
+    if (vm->global_save_count > d)
+        memmove(&vm->global_saves[d + 1], &vm->global_saves[d], (size_t)(vm->global_save_count - d) * sizeof(VMGlobalSave));
+    vm->global_save_count++;
+    for (size_t i = vm->exc_top; i-- > 0 && vm->exc_stack[i].frame_count >= vm->frame_count; ) vm->exc_stack[i].global_save_depth++;
+    VMGlobalSave *gs = &vm->global_saves[d];
+    memset(gs, 0, sizeof(*gs));
+    gs->saved_value = VM_UNDEF_VAL;
+    gs->rx = vm_rx_take(vm);
+}
+
+static inline void vm_rx_scope(VM *vm) {
+    if (vm->frame_count < 2) return;
+    int d = vm->frames[vm->frame_count - 1].global_save_depth;
+    if (d < vm->global_save_count && vm->global_saves[d].rx) return;
+    vm_rx_scope_push(vm, d);
+}
+
+/* Before a match is recorded */
 static void vm_clear_regex_captures(VM *vm) {
+    vm_rx_scope(vm);
+    vm_rx_clear(vm);
+}
+
+static void vm_rx_clear(VM *vm) {
     vm->rx_lazy = 0;
     vm->rx_count = 0;
     vm->rx_name_re = NULL;
@@ -6770,7 +6877,11 @@ static void vm_unwind_global_saves(VM *vm, int target_depth) {
     if (!vm || target_depth < 0) return;
     while (vm->global_save_count > target_depth) {
         VMGlobalSave *gs = &vm->global_saves[--vm->global_save_count];
-        if (gs->arr_len) {
+        if (gs->rx) {
+            VMRxSave *rn = gs->rx;
+            gs->rx = NULL;
+            vm_rx_put(vm, rn);
+        } else if (gs->arr_len) {
             VMGlobalSave as = *gs;
             gs->arr_len = 0; gs->hash = NULL; gs->saved_value = VM_UNDEF_VAL;
             vm_restore_array_elem(vm, (VMArray *)as.hash, as.arr_idx, as.arr_len - 1, as.existed, as.saved_value, 0);
@@ -18909,9 +19020,16 @@ L_jit_mcall_fidx:
 static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
     VMFrame *f = &vm->frames[vm->frame_count - 1];
     if (vm->global_save_count > f->global_save_depth) {
-        vm->gc_pause++;
-        vm_unwind_global_saves(vm, f->global_save_depth);
-        vm->gc_pause--;
+        int gd = f->global_save_depth;
+        if (vm->global_save_count == gd + 1 && vm->global_saves[gd].rx) {   /* only the caller's captures */
+            vm->global_save_count = gd;
+            vm_rx_put(vm, vm->global_saves[gd].rx);
+            vm->global_saves[gd].rx = NULL;
+        } else {
+            vm->gc_pause++;
+            vm_unwind_global_saves(vm, gd);
+            vm->gc_pause--;
+        }
     }
     if (vm->exc_top > 0) {
         while (vm->exc_top > 0 && vm->exc_stack[vm->exc_top - 1].frame_count >= vm->frame_count) {
