@@ -3333,6 +3333,33 @@ static __attribute__((noinline)) void vm_dz_mark_stack(VM *vm) {
  * it passed H on and dropped it) and the slot a result just went to. Such
  * a child is looked for from BLO up; any other child on the whole stack. */
 #define VM_DZ_NOBOUND ((size_t)-1)
+static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo);
+
+/* H's DESTROY has returned and a heap slot still holds H. That may only be a
+ * container of the run that has just ended (the @_ of a function DESTROY
+ * called), whose death waits on dz_un, from entry UN0 on. Those die now, so
+ * that what still holds H afterwards is a place DESTROY stored it in. Taking
+ * them for one ran DESTROY again, and again, without end. */
+static __attribute__((noinline)) void vm_dz_after_destroy(VM *vm, VMObjHeader *h, uint32_t un0, int *stk_marked) {
+    int had_exc = vm->has_pending_exc;       /* (DESTROY threw: kept for the caller) */
+    VMValue exc = vm->pending_exc;
+    vm->has_pending_exc = 0;
+    uint32_t i = un0;
+    while (i < vm->dz_un_n && h->d_own && !vm->has_pending_exc) {
+        VMObjHeader *c = vm->dz_un[i].h;
+        if (c == h || c->d_own || (c->d_flags & VM_DZ_GONE) || c->gc_immortal ||
+            (c->obj_type == VM_OBJ_SREF && vm->has_weakrefs) ||
+            c == (VMObjHeader*)vm->globals || c == (VMObjHeader*)vm->topic_globals || c == (VMObjHeader*)vm->argv ||
+            VM_MAKE_PTR(c) == exc || vm_dz_on_stack_lo(vm, c, 0)) { i++; continue; }
+        memmove(&vm->dz_un[i], &vm->dz_un[i + 1], (size_t)(vm->dz_un_n - i - 1) * sizeof(VMDzEnt));
+        vm->dz_un_n--;
+        if (i < g_dz_un_zn) g_dz_un_zn--;
+        c->d_flags &= (uint8_t)~VM_DZ_INZ;
+        vm_dz_kill(vm, c, stk_marked, VM_DZ_NOBOUND);
+    }
+    if (had_exc) { vm->has_pending_exc = 1; vm->pending_exc = exc; }
+}
+
 static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
     size_t base = vm->dz_work_n;
     if (vm->dz_work_n >= vm->dz_work_cap) {
@@ -3393,6 +3420,7 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
             int dfidx = cname ? vm_dz_destroy_of(vm, cname) : -1;
             if (dfidx >= 0) {
                 h->gc_finalized = 1;
+                uint32_t un0 = vm->dz_un_n;
                 /* an exception from DESTROY goes to the code that dropped
                  * the object, as in compiled code */
                 if (__builtin_expect(vm->has_exception || vm->has_pending_exc, 0)) {
@@ -3422,6 +3450,8 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
                     vm->list_ret_set = saved_lrs;
                     vm->gc_pause--;
                 }
+                if (h->d_own) vm_dz_after_destroy(vm, h, un0, stk_marked);
+                if (h->d_flags & VM_DZ_GONE) continue;
                 if (h->d_own) {
                     /* DESTROY stored it somewhere: it lives on, and is
                      * destroyed again when that reference goes (as compiled) */

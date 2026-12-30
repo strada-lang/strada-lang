@@ -387,6 +387,7 @@ func u8mark($fh, $on) {
         $on = $on =~ /utf-?8/i ? 1 : 0;
     }
     $P5::u8fh{"" . (0 + $fh)} = $on;
+    delete $P5::empty_read{"" . (0 + $fh)};      # (of an earlier handle at the same address)
     return 1;
 }
 
@@ -575,7 +576,11 @@ func lstat($f) { $P5::last_file = $f; return P5::stat_list(core::lstat($f)); }
 # -X FILE and -X _
 func ft {
     my ($op, @f) = @_;
-    if (scalar(@f)) { $P5::last_file = $f[0]; }
+    # (a handle is tested through its descriptor, and is not kept open by `_`)
+    if (scalar(@f)) {
+        my $n = typeof($f[0]) eq "filehandle" ? P5::fileno($f[0]) : undef;
+        $P5::last_file = defined($n) ? "/dev/fd/" . $n : $f[0];
+    }
     my $f = $P5::last_file;
     if (!defined($f)) { return ""; }
     if ($op eq "e") { return -e $f; }
@@ -585,7 +590,7 @@ func ft {
     if ($op eq "r") { return -r $f; }
     if ($op eq "w") { return -w $f; }
     if ($op eq "x") { return -x $f; }
-    if ($op eq "s") { return -s $f; }
+    if ($op eq "s") { return -s $f || (-e $f ? "" : undef); }
     if ($op eq "z") { return -z $f; }
     if ($op eq "M" || $op eq "A" || $op eq "C") { return P5::file_age($op, $f); }
     return P5::file_test($op, $f);

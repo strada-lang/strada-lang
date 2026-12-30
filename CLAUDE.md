@@ -6101,6 +6101,15 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `\@h{@k}`, `\@a[0, 1]` and `\(@a)` refer to the elements, `\($x, @a)` is
   `(\$x, \@a)` (`ast_ref_list`, both backends; it was one reference to a copy).
   `\(%h)` is still a reference to `%h`. Test `reference_to_a_list`.
+- **VM: a DESTROY that passes the object on (2026-12-30)**, to a function that
+  takes its arguments in `@_`, ran for ever: the finished call's `@_` waits on
+  `dz_un` and counted as a place the object had been stored in.
+  `vm_dz_after_destroy` destroys what that run left behind before it asks. Test
+  `vm_destroy_passes_self_on`. Still the collector's (known): `my ($self) = @_;
+  return $self;` leaves `$self` counted by the dead `@_` when nothing in it
+  needed a DESTROY yet, so an object stored in it later is destroyed late.
+- `Test::is_deeply` takes an object with a `""` overload for its text next to
+  plain text (Test::More). `P5::ft` no longer keeps a tested handle open.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

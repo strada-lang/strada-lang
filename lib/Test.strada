@@ -296,6 +296,8 @@ private func _deep(scalar $a, scalar $b, str $path, scalar $seen) scalar {
     my str $ta = defined($a) ? (reftype($a) // "") : "";
     my str $tb = defined($b) ? (reftype($b) // "") : "";
     if ($ta ne $tb) {
+        # an object with a "" overload against plain text: as text (Test::More)
+        if (defined($a) && defined($b) && (defined(blessed($a)) && ref($b) eq "" || defined(blessed($b)) && ref($a) eq "") && "" . $a eq "" . $b) { return undef; }
         return [$path, _show($a), _show($b)];
     }
     if ($ta ne "HASH" && $ta ne "ARRAY") {

@@ -1,0 +1,24 @@
+# EXPECT: 0 1 1 u e|gone|e u|1 1|11
+# P5::ft kept the last handle it tested open (Perl's `-s _`), gave 0 for the
+# size of a missing file, and tested a handle by its text; an empty file read
+# whole was undef when an earlier handle had the same address.
+use lib "lib"; use P5; use P5::Temp;
+func shown($v) { return !defined($v) ? "u" : $v eq "" ? "e" : $v; }
+func size_of($p) { open(my $h, "<", $p); return P5::ft("s", $h); }
+func still_open($p) {
+    my $n = 0;
+    foreach my $x (core::glob("/proc/self/fd/*")) { my $l = core::readlink($x); if (defined($l) && $l eq $p) { $n++; } }
+    return $n ? "open" : "gone";
+}
+func whole($p) { local $P5::RS = undef; open(my $h, "<", $p); P5::u8mark($h, 0); return P5::line($h); }
+func main() int {
+    my @o; my $t = P5::Temp->new(); my $p = "${t}"; core::spew($p, "x");
+    { open(my $h, "<", $p); push(@o, join(" ", map { shown($_) } (P5::ft("d", $h), P5::ft("f", $h), P5::ft("s", $h), P5::ft("s", "/nope"), P5::ft("s", "/dev/null")))); }
+    close($t->{"fh"}); size_of($p); push(@o, still_open($p));
+    core::spew($p, ""); whole($p); whole($p);
+    { local $P5::RS = undef; open(my $h, "<", $p); P5::u8mark($h, 0); push(@o, shown(P5::line($h)) . " " . shown(P5::line($h))); }
+    push(@o, (defined(whole($p)) ? 1 : 0) . " " . (defined(whole($p)) ? 1 : 0));
+    my $d = P5::Temp->newdir(); push(@o, $d->isa("File::Temp::Dir") . $t->isa("File::Temp"));
+    say(join("|", @o));
+    return 0;
+}

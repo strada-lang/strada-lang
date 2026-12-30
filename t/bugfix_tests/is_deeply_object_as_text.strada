@@ -1,0 +1,10 @@
+# EXPECT: ok 1 - by text
+# Test::is_deeply takes an object with a "" overload for its text where the
+# other side is plain text, as Test::More does.
+use lib "lib"; use Test;
+package O;
+use overload '""' => "text", "fallback" => 1;
+func new($c, $s) { return bless({ s => $s }, $c); }
+func text($o) { return $o->{"s"}; }
+package main;
+func main() int { Test::is_deeply([O->new("a"), { k => "b" }], ["a", { k => O->new("b") }], "by text"); return 0; }

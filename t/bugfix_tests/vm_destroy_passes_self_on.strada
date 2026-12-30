@@ -1,0 +1,23 @@
+# EXPECT: in a:c a:kid in b:h b:kid in c:kept c:kept c:kid in d:try d:kid caught in e:c e:kid 1
+# A DESTROY that passes the object to a function taking its arguments in @_
+# ran again and again in the VM: the finished call's @_ still counted as a
+# place the object had been stored in. One that really stores the object (c)
+# runs again when that place lets go, as in compiled code.
+our @o; our @keep; our $n = 0;
+package Kid; func new($c, $t) { return bless({ t => $t }, $c); } func DESTROY($s) { push(@main::o, $s->{"t"} . ":kid"); }
+package A; func new($c, $t, $f) { return bless({ t => $t, f => $f, kid => Kid->new($t) }, $c); }
+func DESTROY { return $_[0]->{"f"}->($_[0]); }
+package main;
+func note { push(@o, $_[0]->{"t"} . ":h"); return $_[0]; }
+func one($t, $f) { my $x = A->new($t, $f); push(@o, "in"); return 1; }
+func main() int {
+    one("a", func { push(@o, $_[0]->{"t"} . ":c"); return 1; });
+    one("b", func { my @l = (note($_[0])); return scalar(@l); });
+    one("c", func { push(@o, $_[0]->{"t"} . ":kept"); $n++; if ($n == 1) { push(@keep, $_[0]); } return 1; });
+    @keep = ();
+    try { one("d", func { push(@o, $_[0]->{"t"} . ":try"); throw "x"; }); } catch ($e) { push(@o, "caught"); }
+    { my $y = A->new("e", func { push(@o, $_[0]->{"t"} . ":c"); return 1; }); push(@o, "in"); }
+    push(@o, $n - 1);
+    say(join(" ", @o));
+    return 0;
+}
