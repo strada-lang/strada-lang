@@ -87,6 +87,8 @@ CODE is called and must not throw.
 
 =item isa_ok(OBJECT, CLASS, NAME), can_ok(OBJECT, METHOD...)
 
+OBJECT may be a class name.
+
 =item pass(NAME), fail(NAME)
 
 =item subtest(NAME, CODE)
@@ -402,11 +404,18 @@ func lives(scalar $code, str $name = "") int {
 
 # ---- objects ----
 
+# the class of an object, or the class that a string names
+func _class_of(scalar $o) str {
+    if (!defined($o)) { return ""; }
+    if (defined(blessed($o))) { return blessed($o); }
+    return ref($o) eq "" && $o =~ /^[A-Za-z_]\w*(?:::\w+)*$/ ? "" . $o : "";
+}
+
 func isa_ok(scalar $obj, str $class, str $name = "") int {
     if ($name eq "") {
         $name = "it is a " . $class;
     }
-    if (defined($obj) && defined(blessed($obj)) && $obj->isa($class)) {
+    if (_class_of($obj) ne "" && $obj->isa($class)) {
         return pass($name);
     }
     fail($name);
@@ -418,7 +427,7 @@ func can_ok(scalar $obj, str ...@methods) int {
     if (scalar(@methods) == 0) {
         throw "Test::can_ok: no method names";
     }
-    my str $class = (defined($obj) && defined(blessed($obj))) ? blessed($obj) : "";
+    my str $class = _class_of($obj);
     my array @missing = ();
     foreach my str $m (@methods) {
         if ($class eq "" || !$obj->can($m)) {

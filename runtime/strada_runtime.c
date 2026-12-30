@@ -1804,6 +1804,12 @@ void strada_array_set_utf8_flag(StradaValue *arr_sv, int on) {
     }
 }
 
+/* A handle, socket, StringBuilder or code value: its text is a name for it that
+ * strada_to_str() writes, as FILEHANDLE(0x...) or SOCKET(5). */
+#define SV_TEXT_NAMES_IT(v) ((v)->type == STRADA_FILEHANDLE || (v)->type == STRADA_CLOSURE || \
+    (v)->type == STRADA_CPOINTER || (v)->type == STRADA_SOCKET || \
+    (v)->type == STRADA_REGEX || (v)->type == STRADA_CSTRUCT)
+
 static const char* strada_sv_raw_bytes_flags(StradaValue *sv, char *tb, size_t tbsz, size_t *len_out, char **owned_out, int *is_utf8_out);
 
 /* Get string length (binary-safe - uses stored length if available) */
@@ -4144,6 +4150,10 @@ const char *strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen) {
         case STRADA_HASH:
             if (!SV_BLESSED(sv)) return "";
             /* fallthrough */
+        case STRADA_FILEHANDLE:
+        case STRADA_SOCKET:
+        case STRADA_REGEX:
+        case STRADA_CSTRUCT:
         case STRADA_REF: {
             char *m = strada_to_str(sv);
             if (m) {
@@ -4271,8 +4281,7 @@ static const char* strada_sv_raw_bytes_impl(StradaValue *sv, char *tb, size_t tb
         return sv->value.pv;
     }
     if (SV_BLESSED(sv) || sv->type == STRADA_HASH || sv->type == STRADA_REF ||
-        sv->type == STRADA_FILEHANDLE || sv->type == STRADA_CLOSURE ||
-        sv->type == STRADA_CPOINTER) {
+        SV_TEXT_NAMES_IT(sv)) {
         char *tmp = strada_to_str(sv);
         *owned_out = tmp;
         *len_out = tmp ? strlen(tmp) : 0;
@@ -8603,7 +8612,7 @@ static StradaValue* strada_concat_sv__g(StradaValue *a, StradaValue *b) {
     } else if (b) {
         if ((SV_IS_TIED(b) && b->type != STRADA_HASH && b->type != STRADA_ARRAY) ||
             (b->type == STRADA_REF && b->value.ptr) || SV_BLESSED(b) || b->type == STRADA_HASH ||
-            b->type == STRADA_FILEHANDLE || b->type == STRADA_CLOSURE || b->type == STRADA_CPOINTER) {
+            SV_TEXT_NAMES_IT(b)) {
             /* Tied scalars, blessed overloads, refs, hashes, handles, closures/cpointers:
              * use strada_to_str_sv so embedded NUL bytes and SVf_UTF8 are preserved. */
             sv_b = strada_to_str_sv(b);
@@ -8647,7 +8656,7 @@ static StradaValue* strada_concat_sv__g(StradaValue *a, StradaValue *b) {
     } else if (a) {
         if ((SV_IS_TIED(a) && a->type != STRADA_HASH && a->type != STRADA_ARRAY) ||
             (a->type == STRADA_REF && a->value.ptr) || SV_BLESSED(a) || a->type == STRADA_HASH ||
-            a->type == STRADA_FILEHANDLE || a->type == STRADA_CLOSURE || a->type == STRADA_CPOINTER) {
+            SV_TEXT_NAMES_IT(a)) {
             sv_a = strada_to_str_sv(a);
             if (sv_a) {
                 strada_cleanup_push(sv_a);
@@ -8761,7 +8770,7 @@ StradaValue* strada_concat_cstr_sv(const char *prefix, size_t prefix_len, Strada
     } else if (b) {
         if ((SV_IS_TIED(b) && b->type != STRADA_HASH && b->type != STRADA_ARRAY) ||
             (b->type == STRADA_REF && b->value.ptr) || SV_BLESSED(b) || b->type == STRADA_HASH ||
-            b->type == STRADA_FILEHANDLE || b->type == STRADA_CLOSURE || b->type == STRADA_CPOINTER) {
+            SV_TEXT_NAMES_IT(b)) {
             sv_b = strada_to_str_sv(b);
             if (sv_b) {
                 strada_cleanup_push(sv_b);
@@ -8859,7 +8868,7 @@ StradaValue* strada_concat_sv_cstr(StradaValue *a, const char *suffix, size_t su
     } else if (a) {
         if ((SV_IS_TIED(a) && a->type != STRADA_HASH && a->type != STRADA_ARRAY) ||
             (a->type == STRADA_REF && a->value.ptr) || SV_BLESSED(a) || a->type == STRADA_HASH ||
-            a->type == STRADA_FILEHANDLE || a->type == STRADA_CLOSURE || a->type == STRADA_CPOINTER) {
+            SV_TEXT_NAMES_IT(a)) {
             sv_a = strada_to_str_sv(a);
             if (sv_a) {
                 strada_cleanup_push(sv_a);
@@ -9034,7 +9043,7 @@ StradaValue* strada_concat_inplace(StradaValue *a, StradaValue *b) {
     } else if (b) {
         if ((SV_IS_TIED(b) && b->type != STRADA_HASH && b->type != STRADA_ARRAY) ||
             (b->type == STRADA_REF && b->value.ptr) || SV_BLESSED(b) || b->type == STRADA_HASH ||
-            b->type == STRADA_FILEHANDLE || b->type == STRADA_CLOSURE || b->type == STRADA_CPOINTER) {
+            SV_TEXT_NAMES_IT(b)) {
             int a_cmark = strada_cleanup_mark();
             if (a) strada_cleanup_push(a);
             sv_b = strada_to_str_sv(b);
@@ -9263,9 +9272,7 @@ StradaValue* strada_concat_multi(int nparts, ...) {
                 } else if ((v->type == STRADA_REF && v->value.ptr)
                            || SV_BLESSED(v)
                            || v->type == STRADA_HASH
-                           || v->type == STRADA_FILEHANDLE
-                           || v->type == STRADA_CLOSURE
-                           || v->type == STRADA_CPOINTER) {
+                           || SV_TEXT_NAMES_IT(v)) {
                     StradaValue *sv_res = strada_to_str_sv(v);
                     if (sv_res) {
                         strada_cleanup_push(sv_res);

@@ -1,0 +1,19 @@
+# can_ok and isa_ok take a class name as well as an object (Test::More); a
+# class name failed both.
+use lib "lib";
+use Test;
+package Dog; func new { return bless({}, $_[0]); } func bark { return 1; }
+package Kid; extends Dog; func hop { return 1; }
+package main;
+func main() int {
+    Test::can_ok("Kid", "hop", "bark");
+    Test::can_ok(Kid->new(), "hop", "bark");
+    Test::isa_ok("Kid", "Dog", "class");
+    Test::isa_ok(Kid->new(), "Dog", "object");
+    Test::isa_ok("Dog", "Kid", "not the other way");
+    Test::can_ok("Dog", "hop");
+    Test::isa_ok("no class", "Dog", "a text");
+    Test::isa_ok(undef, "Dog", "undef");
+    Test::done_testing();
+    return 0;
+}

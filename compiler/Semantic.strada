@@ -1497,7 +1497,9 @@ func resolve_global_decl_node(scalar $ctx, scalar $info, str $name, int $ref_lin
     # the place in the file, when both sides have one: two declarations on
     # one line are told apart (a line is all the others know)
     my int $fpos = 0;
-    if (is_valid_node($fn) == 1) { $fpos = $fn->{"tpos"} + 0; }
+    my int $fn_line = 0;
+    if (is_valid_node($fn) == 1) { $fpos = $fn->{"tpos"} + 0; $fn_line = ast_get_line($fn); }
+    else { $fpos = $ctx->{"ginit_pos"} + 0; }
     my scalar $pkg_our_node = 0;
     my scalar $file_fallback_node = 0;
     my int $i = 0;
@@ -1530,7 +1532,7 @@ func resolve_global_decl_node(scalar $ctx, scalar $info, str $name, int $ref_lin
             if ($eligible == 1 && sem_file_key($d) eq $fkey && $fline > 0) {
                 my int $dl = ast_get_line($d);
                 my int $fl2 = $fline;
-                if ($fpos > 0 && $d->{"tpos"} > 0 && ($dl == $fline || $dl == ast_get_line($fn))) {
+                if ($fpos > 0 && $d->{"tpos"} > 0 && ($dl == $fline || $dl == $fn_line)) {
                     # same line: before the reference unless it stands after the function
                     $fl2 = $dl;
                     if ($d->{"tpos"} < $fpos) { $fl2 = $dl + 1; }

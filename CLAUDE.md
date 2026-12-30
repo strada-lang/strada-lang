@@ -6225,6 +6225,14 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   and sets `pending_exc`; whoever calls a match function there checks it. A new
   `pcre2_match` needs the same. Tests `regex_step_limit_is_an_error`,
   `regex_step_limit_uncaught`, leak test `test_regex_step_limit`.
+- **The text of a handle (2026-12-30)**: a file handle's was "" in the VM and a
+  socket's (`SOCKET(5)`), a StringBuilder's "" compiled, so such values used as
+  hash keys were all the same key. Runtime: `SV_TEXT_NAMES_IT` is the one list of
+  those types; use it in new string code. Test `file_handle_as_text`.
+- `my $c = (my $f = 1);` works at file level (`parse_file_decl`; it was a parse
+  error). VM: `return core::global_get(K)` of a stored array is one reference.
+  Tests `my_in_file_level_initializer`, `return_of_a_stored_array`.
+- `Test::can_ok` / `isa_ok` take a class name, as Test::More's do.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

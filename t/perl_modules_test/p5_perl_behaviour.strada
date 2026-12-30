@@ -27,5 +27,6 @@ func main() int {
     while (P5::match_g(\$ms, qr/([a-z])(\d+)/, 0, 0, 0)) { $mo .= $1 . "-" . $2 . "@" . P5::pos(\$ms) . " "; }
     say("match_g leaves $1 to its caller: " . $mo);
     say("can on an object whose text asks can: " . Txt->new());
+    my @ic = ("main", "a"); P5::import_class(\@ic, "Txt"); my @id = ("Txt", "a"); P5::import_class(\@id, "Txt"); show(@ic, @id);
     return 0;
 }

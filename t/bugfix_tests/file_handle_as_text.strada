@@ -1,0 +1,23 @@
+# EXPECT: 1 1 1 1 1 1 2 first second 1 1 socket
+# The text of a file handle or socket names the handle (FILEHANDLE(0x...),
+# SOCKET(N)), so handles can be hash keys: in the VM it was "", the same for
+# every handle.
+func main() int {
+    my $a = core::open("/etc/hosts", "r");
+    my $b = core::open("/etc/hosts", "r");
+    my %name = ($a => "first", $b => "second");
+    my $t = "" . $a;
+    my @r = ();
+    push(@r, $t =~ /^FILEHANDLE\(0x[0-9a-f]+\)$/ ? 1 : 0);
+    push(@r, $t ne "" . $b ? 1 : 0);
+    push(@r, $t eq join("", $a) ? 1 : 0);
+    push(@r, $t eq sprintf("%s", $a) ? 1 : 0);
+    push(@r, $a eq $t ? 1 : 0);
+    push(@r, ("" . STDIN) =~ /^FILEHANDLE/ ? 1 : 0);
+    push(@r, scalar(keys(%name)), $name{$a}, $name{$b});
+    my $s = core::socket_server(0); my $u = core::socket_server(0);
+    my %sock = ($s => "socket", $u => "other");
+    push(@r, ("" . $s) =~ /^SOCKET\(\d+\)$/ ? 1 : 0, scalar(keys(%sock)) == 2 ? 1 : 0, $sock{$s});
+    say(join(" ", @r));
+    return 0;
+}

@@ -1,0 +1,24 @@
+# EXPECT: ARRAY 1|ARRAY 1|ARRAY 1 2|HASH 1|2
+# `return core::global_get(NAME);` of a stored array reference is that one
+# reference, as from thread::tls_get: the VM returned the elements to a list
+# and their number to a scalar.
+func stored { core::global_set("t::x", [1, 2]); return core::global_get("t::x"); }
+func again { return core::global_get("t::x"); }
+func hashed { core::global_set("t::h", { a => 1 }); return core::global_get("t::h"); }
+func pair { return core::pipe(); }
+func main() int {
+    my @r = ();
+    my $s = stored(); my @l = stored();
+    push(@r, ref($s) . " " . scalar(@l));
+    $s = again(); @l = again();
+    push(@r, ref($s) . " " . scalar(@l));
+    my ($a, $b) = again();
+    push(@{again()}, 3); pop(@{again()});
+    push(@r, ref($a) . " " . (defined($b) ? 0 : 1) . " " . scalar(@{again()}));
+    $s = hashed(); @l = hashed();
+    push(@r, ref($s) . " " . scalar(@l));
+    @l = pair(); foreach my $fd (@l) { core::close_fd($fd); }
+    push(@r, "" . scalar(@l));
+    say(join("|", @r));
+    return 0;
+}

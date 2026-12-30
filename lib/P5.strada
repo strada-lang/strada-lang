@@ -809,6 +809,14 @@ func caller($n) { my @l = P5::caller_info($n); if (wantarray()) { return @l; } r
 
 func caller0() { my @l = P5::caller_info(0); if (wantarray()) { return @l[0 .. (scalar(@l) < 3 ? scalar(@l) : 3) - 1]; } return $l[0]; }
 
+# import() of a converted module: Perl passes the module's name, Strada the
+# package that uses it. $a is import's \@_.
+func import_class($a, $pkg) {
+    my $who = $a->[0];
+    if (!defined($who) || ref($who) || $who eq $pkg) { return; }
+    if (!$who->isa($pkg)) { $a->[0] = $pkg; }
+}
+
 # $#a = N
 func set_last($a, $n) {
     if ($n + 1 < scalar(@{$a})) { splice(@{$a}, $n + 1); }

@@ -805,10 +805,16 @@ static const char *vm_to_cstr(VMValue v, char *buf, size_t bufsz) {
                                (nsv->sv->type == STRADA_REF) ? "SCALAR" : "HASH";
             snprintf(buf, bufsz, "%s=%s(0x%lx)", nsv->sv->meta->blessed_package, kind, (unsigned long)(uintptr_t)nsv->sv);
         } else {
-            snprintf(buf, bufsz, "NativeSV(0x%lx)", (unsigned long)(uintptr_t)nsv->sv);
+            /* a socket and other runtime handles: the runtime's own text */
+            char *nt = strada_to_str(nsv->sv);
+            snprintf(buf, bufsz, "%s", nt ? nt : "");
+            free(nt);
         }
         return buf;
     }
+    case VM_OBJ_FILEHANDLE:
+        snprintf(buf, bufsz, "FILEHANDLE(%p)", ((VMFileHandle*)VM_TO_PTR(v))->fp);
+        return buf;
     case VM_OBJ_SREF: {
         VMScalarRef *sr = VM_AS_SREF(v);
         if (sr->class_name) {

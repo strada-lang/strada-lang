@@ -6644,6 +6644,32 @@ func ast_is_empty_decl(scalar $list) int {
     return 0;
 }
 
+# my $x = EXPR; / our $x = EXPR; at file level. A `my` inside EXPR
+# (`my $c = (my $f = 1);`) declares a file-level variable of its own, in front.
+func parse_file_decl(scalar $parser, scalar $program, str $src_mod, scalar $pkg) scalar {
+    my array @fd_list = ();
+    my int $fd_pos = $parser->{"pos"} + 0;
+    my int $fd_saved_on = $parser->{"stmt_decl_on"} + 0;
+    my scalar $fd_saved = $parser->{"stmt_decls"};
+    $parser->{"stmt_decl_on"} = 1;
+    $parser->{"stmt_decls"} = \@fd_list;
+    my scalar $var;
+    if (parser_check($parser, "OUR")) { $var = parse_our_decl($parser); }
+    else { $var = parse_var_decl($parser); }
+    $parser->{"stmt_decl_on"} = $fd_saved_on;
+    $parser->{"stmt_decls"} = $fd_saved;
+    my int $fdi = 0;
+    while ($fdi < size(@fd_list)) {
+        my scalar $fd = $fd_list[$fdi];
+        $fd->{"tpos"} = $fd_pos;    # its assignment, inside EXPR, comes after it
+        $fd->{"source_module"} = $src_mod;
+        $fd->{"sz_pkg"} = $pkg;
+        ast_add_global($program, $fd);
+        $fdi = $fdi + 1;
+    }
+    return $var;
+}
+
 # my ($a, @b) = LIST; / our (...) = LIST; at file level: a hidden array that
 # holds LIST, and one declaration per variable. Returns the declarations.
 func parse_file_list_decl(scalar $parser) scalar {
@@ -10213,7 +10239,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
                 $fl_i = $fl_i + 1;
             }
         } elsif (parser_check($mod_parser, "MY")) {
-            my scalar $var = parse_var_decl($mod_parser);
+            my scalar $var = parse_file_decl($mod_parser, $mod_program, "" . $current_mod_pkg, $current_mod_pkg);
             $var->{"tpos"} = $mod_parser->{"pos"} - 1;
             if (defined($var->{"low_tail"})) { parser_error($mod_parser, "a file-scope declaration cannot end in and/or/xor (put the test in a function)"); }
             $var->{"source_module"} = $current_mod_pkg;
@@ -10225,7 +10251,7 @@ func load_module(scalar $program, str $mod_name, str $file_path) void {
             $const_decl->{"source_module"} = $current_mod_pkg;
             ast_add_global($mod_program, $const_decl);
         } elsif (parser_check($mod_parser, "OUR")) {
-            my scalar $our_decl = parse_our_decl($mod_parser);
+            my scalar $our_decl = parse_file_decl($mod_parser, $mod_program, "" . $current_mod_pkg, $current_mod_pkg);
             $our_decl->{"tpos"} = $mod_parser->{"pos"} - 1;
             if (defined($our_decl->{"low_tail"})) { parser_error($mod_parser, "a file-scope declaration cannot end in and/or/xor (put the test in a function)"); }
             $our_decl->{"package"} = $current_mod_pkg;
@@ -13716,11 +13742,11 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
                 $fl_i = $fl_i + 1;
             }
         } elsif (parser_check($parser, "MY")) {
-            my scalar $var = parse_var_decl($parser);
+            my str $main_mod = "" . $program->{"package"};
+            if (length($main_mod) == 0) { $main_mod = "main"; }
+            my scalar $var = parse_file_decl($parser, $program, $main_mod, $program->{"package"});
             $var->{"tpos"} = $parser->{"pos"} - 1;
             if (defined($var->{"low_tail"})) { parser_error($parser, "a file-scope declaration cannot end in and/or/xor (put the test in a function)"); }
-            my str $main_mod = $program->{"package"};
-            if (length($main_mod) == 0) { $main_mod = "main"; }
             $var->{"source_module"} = $main_mod;
             $var->{"sz_pkg"} = $program->{"package"};
             ast_add_global($program, $var);
@@ -13732,7 +13758,9 @@ func parse_program(scalar $parser, scalar $lib_paths, scalar $lib_paths_low, sca
             $const_decl->{"source_module"} = $main_mod;
             ast_add_global($program, $const_decl);
         } elsif (parser_check($parser, "OUR")) {
-            my scalar $our_decl = parse_our_decl($parser);
+            my str $our_mod = "" . $program->{"package"};
+            if (length($our_mod) == 0) { $our_mod = "main"; }
+            my scalar $our_decl = parse_file_decl($parser, $program, $our_mod, $program->{"package"});
             $our_decl->{"tpos"} = $parser->{"pos"} - 1;
             if (defined($our_decl->{"low_tail"})) { parser_error($parser, "a file-scope declaration cannot end in and/or/xor (put the test in a function)"); }
             $our_decl->{"package"} = $program->{"package"};

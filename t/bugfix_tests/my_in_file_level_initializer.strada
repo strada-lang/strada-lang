@@ -1,0 +1,22 @@
+# EXPECT: 1k|xyzXYZ|2 1 2|7 2|Kk+|k++|6 5|M m
+# `my $c = (my $f = 1);` at file level was a parse error ("unexpected 'my' in
+# expression"): the inner variable is a file-level variable, declared in front,
+# also beside one of the same name in another package; two declarations of one
+# name on one line, the second made from the first.
+my $c = (my $f = 1);
+my $s = "abc"; my $t = lc(my $u = "XYZ");
+our $o = [my @l = (1, 2)];
+my int $n = 5 + (my int $m = 2);
+my $x = 5; my $y = $x; my $x = $x + 1;
+package K;
+my $kc = uc(my $f = "k");
+func kf { return $kc . $f; }
+func bump { $f .= "+"; return $f; }
+package M;
+our $big = uc(my $small = "m");
+func both { return $big . " " . $small; }
+package main;
+func main() int {
+    say(join("|", $c . $f, $t . $u, scalar(@{$o}) . " " . join(" ", @l), $n . " " . $m, K::kf() . substr(K::bump(), 1), K::bump(), $x . " " . $y, M::both()));
+    return 0;
+}

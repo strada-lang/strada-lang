@@ -1,0 +1,15 @@
+ok 1 - Kid can hop, bark
+ok 2 - Kid can hop, bark
+ok 3 - class
+ok 4 - object
+not ok 5 - not the other way
+#   it is 'Dog'
+not ok 6 - Dog can hop
+#   missing: hop
+not ok 7 - a text
+#   it is 'no class'
+not ok 8 - undef
+#   it is undef
+1..8
+# FAILED 4 of 8 tests
+--- stderr ---

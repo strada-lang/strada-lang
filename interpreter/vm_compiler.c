@@ -5271,7 +5271,12 @@ static int vm_is_item_builtin(CompCtx *ctx, StradaValue *n) {
     const char *nm = ast_str(n, "name");
     static const char *const names[] = { "shift", "pop", "delete", "clone", "sys::clone", "bless", "tied", "deref", "hash_get",
         "async::recv", "async::try_recv", "thread::tls_get", "sys::global_get", NULL };
-    for (int i = 0; names[i]; i++) if (strcmp(nm, names[i]) == 0) return 1;
+    /* (core::X is written sys::X in the table: the compiler's own spelling) */
+    int core = strncmp(nm, "core::", 6) == 0;
+    for (int i = 0; names[i]; i++) {
+        if (strcmp(nm, names[i]) == 0) return 1;
+        if (core && strncmp(names[i], "sys::", 5) == 0 && strcmp(nm + 6, names[i] + 5) == 0) return 1;
+    }
     return 0;
 }
 static int vm_tern_has_builtin_branch(CompCtx *ctx, StradaValue *n) {
@@ -12585,7 +12590,7 @@ static void compile_stmt_1(CompCtx *ctx, StradaValue *node) {
                 rform = 1;
             }
             /* a builtin's array (core::pipe(), each(%h)) is its list */
-            if (rform == 4 && (int)ast_int(rvd, "type") == NI_CALL && vm_ucall_kind(ctx, rvd) == 0 && vm_array_flatten_kind(ctx, rvd) != 0) rform = 1;
+            if (rform == 4 && (int)ast_int(rvd, "type") == NI_CALL && vm_ucall_kind(ctx, rvd) == 0 && !vm_is_item_builtin(ctx, rvd) && vm_array_flatten_kind(ctx, rvd) != 0) rform = 1;
             if (rform == 1 || rform == 2 || rform == 3) {
                 int rl_argc = 2;
                 if ((int)ast_int(rvd, "type") == NI_BINARY_OP) (void)vm_array_flatten_kind(ctx, rvd);   /* return (5) x 3 */
