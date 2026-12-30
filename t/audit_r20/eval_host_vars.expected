@@ -1,0 +1,15 @@
+read: 6 conf 1,2 2
+written: 7 3 conf!
+in place: x,2,3 b,deep 1,2,3
+our: 14 2 2
+closure: 21 21
+again: 52 52
+thrown: ERR 99
+my is its own: eval same
+later eval: eval same
+callback: 101
+callback kept: 102
+object: method error error 3 same
+unset: undef
+refilled: 9
+negative: 0 0

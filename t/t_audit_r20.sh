@@ -113,6 +113,17 @@ out=$("$PROJECT_DIR/strada" -O0 -L "$PROJECT_DIR/lib" "$SCRIPT_DIR/audit_r20/eva
 printf '%s\n' "$out" | grep -qx "AUDIT_R20_EVAL_V5_OK"
 r20_record $? "V5 lib/Eval regressions (V5-1..V5-9, V5-15)" "$out"
 
+# eval code and the program's own `our` variables: compiled and in the VM
+out=$("$PROJECT_DIR/strada" -O0 -L "$PROJECT_DIR/lib" "$SCRIPT_DIR/audit_r20/eval_host_vars.strada" -lpthread -o "$r20_dir/eval_hv" 2>&1 \
+      && STRADA_HOME="$PROJECT_DIR" timeout 60 "$r20_dir/eval_hv" 2>&1)
+[ "$out" = "$(cat "$SCRIPT_DIR/audit_r20/eval_host_vars.expected")" ]
+r20_record $? "lib/Eval shares the program's our variables (compiled)" "$out"
+if [ -x "$PROJECT_DIR/interpreter/strada-interp" ]; then
+    out=$(cd "$PROJECT_DIR" && timeout 60 interpreter/strada-interp -L lib t/audit_r20/eval_host_vars.strada 2>&1)
+    [ "$out" = "$(cat "$SCRIPT_DIR/audit_r20/eval_host_vars.expected")" ]
+    r20_record $? "lib/Eval shares the program's our variables (VM)" "$out"
+fi
+
 # V5: Strada::JIT with tcc -- constructors, our, hoisted funcs, heredocs,
 # redeclaration, is_balanced, closures after reset().
 if command -v tcc > /dev/null 2>&1; then

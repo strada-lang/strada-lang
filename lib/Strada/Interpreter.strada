@@ -168,6 +168,19 @@ static uint32_t g_eval_epoch = 1;
 static VM *g_eval_host_vm = NULL;             /* latest eval's VM: host method dispatch */
 static VMProgram *g_eval_host_prog = NULL;
 
+/* The program's own `our` variables that eval code names (see "The program's
+ * variables" below): a Strada closure; phase 0 returns { VM key => value },
+ * phase 1 stores what the VM changed. NULL while no eval names one. */
+static StradaValue *g_eval_host_sync = NULL;
+
+static void eval_host_sync_call(VM *target, int phase) {
+    if (!g_eval_host_sync) return;
+    StradaValue *ph = strada_new_int(phase);
+    StradaValue *vals = strada_closure_call(g_eval_host_sync, 2, ph, g_eval_store_sv);
+    if (phase == 0 && vals) vm_seed_globals(target, vals, NULL);
+    if (vals) strada_decref(vals);
+}
+
 static void eval_foreign_vm_hook(VM *target, int phase) {
     if (!target || !g_eval_store_sv) return;
     eval_vm_lock();
@@ -188,12 +201,16 @@ static void eval_foreign_vm_hook(VM *target, int phase) {
             vm_seed_globals(target, g_eval_store_sv, NULL);
             target->eval_sync_gen = g_eval_store_gen;
         }
+        if (cur) eval_host_sync_call(target, 1);
+        eval_host_sync_call(target, 0);
     } else {
         vm_export_globals(target, g_eval_store_sv);
+        eval_host_sync_call(target, 1);
         g_eval_store_gen++;
         target->eval_sync_gen = g_eval_store_gen;
         if (cur) {
             vm_seed_globals(cur, g_eval_store_sv, NULL);
+            eval_host_sync_call(cur, 0);
             cur->eval_sync_gen = g_eval_store_gen;
         }
     }
@@ -954,6 +971,7 @@ func reset() void {
     __C__ { eval_vm_lock(); }
     try {
         %g_eval_vm_globals = ();
+        %g_eval_host_names = (); %g_eval_host_ours = (); %g_eval_host_base = ();
         %g_eval_vm_our_names = ();
         %g_eval_vm_funcs = ();
         $g_eval_vm_pkg = "main";
@@ -1147,6 +1165,174 @@ func eval_vm_rewrite_tail_return(scalar $block) void {
     $block->{"statement_count"} = $scnt + 1;
 }
 
+# ---- The program's variables ----
+# `$Pkg::x`, `@Pkg::x`, `%Pkg::x` in eval code, and `our $x;`, are the
+# variables of the program that calls eval (Perl). The VM works on copies:
+# they are given to it before it runs, and what it changed is stored in the
+# program's own variables, arrays and hashes afterwards, also when the eval
+# throws. %g_eval_host_names: VM key => key in the global registry.
+my hash %g_eval_host_names = ();
+my hash %g_eval_host_ours = ();
+my hash %g_eval_host_base = ();
+
+private func eval_host_note(str $sig, str $qname, int $is_our) void {
+    my str $q = $qname;
+    if (index($q, "::") < 0) { $q = "main::" . $q; }
+    my int $li = rindex($q, "::");
+    my str $hk = $sig eq "$" ? $q : substr($q, 0, $li + 2) . $sig . substr($q, $li + 2);
+    if (!core::global_exists($hk)) { return; }
+    my str $vk = eval_vm_gkey(index($q, "main::") == 0 ? substr($q, 6) : $q, $sig);
+    $g_eval_host_names{$vk} = $hk;
+    if ($is_our == 1) { $g_eval_host_ours{$vk} = 1; }
+}
+
+# The program variables this input names.
+private func eval_host_scan(scalar $program, scalar $tokens, str $pkg) void {
+    my scalar $pq = $program->{"bi"}->{"pq"};
+    if (defined($pq)) {
+        foreach my str $k (keys(%{$pq})) { eval_host_note(substr($k, 0, 1), substr($k, 2), 0); }
+    }
+    # `our $x`, `our int $x = 1`, `our ($x, @y)` in the text of this input
+    my int $n = size($tokens);
+    my int $i = 0;
+    my str $cur = $pkg;
+    my int $on = length($g_eval_vm_decls) == 0 ? 1 : 0;
+    while ($i < $n) {
+        my str $ty = "" . $tokens->[$i]->{"type"};
+        my str $val = "" . ($tokens->[$i]->{"value"} // "");
+        if ($val eq "__strada_eval_top_start__") { $on = 1; }
+        elsif ($ty eq "PACKAGE") {
+            $cur = "";
+            while ($i + 1 < $n && ($tokens->[$i + 1]->{"type"} eq "IDENT" || $tokens->[$i + 1]->{"type"} eq "DOUBLE_COLON")) {
+                $i = $i + 1;
+                $cur .= $tokens->[$i]->{"type"} eq "IDENT" ? $tokens->[$i]->{"value"} : "::";
+            }
+        } elsif ($ty eq "OUR" && $on == 1) {
+            my str $sig = "";
+            while ($i + 1 < $n) {
+                $i = $i + 1;
+                my str $t = "" . $tokens->[$i]->{"type"};
+                if ($t eq "ASSIGN" || $t eq "SEMI" || $t eq "RPAREN") { last; }
+                if ($t eq "DOLLAR") { $sig = "$"; } elsif ($t eq "AT") { $sig = "@"; } elsif ($t eq "PERCENT") { $sig = "%"; }
+                elsif ($sig ne "") { eval_host_note($sig, $cur . "::" . $tokens->[$i]->{"value"}, 1); $sig = ""; }
+            }
+        }
+        $i = $i + 1;
+    }
+}
+
+# A name the session declared with `my` is the session's.
+private func eval_host_shared(str $vk) int {
+    return exists($g_eval_host_ours{$vk}) || !exists($g_eval_vm_our_names{$vk}) ? 1 : 0;
+}
+
+# What the VM starts from; also remembered, to see what it changed.
+func eval_host_in() scalar {
+    my hash %vals = ();
+    my hash %memo = ();
+    %g_eval_host_base = ();
+    foreach my str $vk (keys(%g_eval_host_names)) {
+        if (!eval_host_shared($vk)) { next; }
+        my scalar $v = core::global_get($g_eval_host_names{$vk});
+        $vals{$vk} = $v;
+        $g_eval_host_base{$vk} = eval_host_snap($v, \%memo);
+    }
+    return \%vals;
+}
+
+func eval_host_out(scalar $store) void {
+    my hash %memo = ();
+    foreach my str $vk (keys(%g_eval_host_base)) {
+        if (!exists($store->{$vk})) { next; }
+        my str $hk = $g_eval_host_names{$vk};
+        my scalar $old = core::global_get($hk);
+        my scalar $new = eval_host_merge($old, $g_eval_host_base{$vk}, $store->{$vk}, \%memo);
+        if (!eval_host_same($old, $new)) { core::global_set($hk, $new); }
+    }
+    eval_host_in();
+}
+
+private func eval_host_kind(scalar $v) str {
+    if (!ref($v)) { return ""; }
+    my str $k = "" . reftype($v);
+    return $k eq "ARRAY" || $k eq "HASH" ? $k : "";
+}
+
+private func eval_host_same(scalar $a, scalar $b) int {
+    if (!defined($a) || !defined($b)) { return !defined($a) && !defined($b) ? 1 : 0; }
+    if (ref($a) || ref($b)) { return ref($a) && ref($b) && core::refaddr($a) == core::refaddr($b) ? 1 : 0; }
+    return typeof($a) eq typeof($b) && $a eq $b ? 1 : 0;
+}
+
+# A copy of the arrays and hashes in $v (what else it holds is kept).
+private func eval_host_snap(scalar $v, scalar $memo) scalar {
+    my str $k = eval_host_kind($v);
+    if ($k eq "") { return $v; }
+    my str $ad = "" . core::refaddr($v);
+    if (exists($memo->{$ad})) { return $memo->{$ad}; }
+    if ($k eq "ARRAY") {
+        my scalar $ra = [];
+        $memo->{$ad} = $ra;
+        foreach my scalar $e (@{$v}) { push(@{$ra}, eval_host_snap($e, $memo)); }
+        return $ra;
+    }
+    my scalar $rh = {};
+    $memo->{$ad} = $rh;
+    foreach my str $hk (keys(%{$v})) { $rh->{$hk} = eval_host_snap($v->{$hk}, $memo); }
+    return $rh;
+}
+
+# The program's value $old after the VM turned $base into $new: arrays and
+# hashes are changed in place, and only where the VM changed them.
+private func eval_host_merge(scalar $old, scalar $base, scalar $new, scalar $memo) scalar {
+    my str $k = eval_host_kind($new);
+    if ($k eq "") {
+        if (eval_host_same($base, $new)) { return $old; }
+        # a reference to a scalar comes back as a copy
+        if (ref($new) && ref($base) && ref($old) && reftype($new) eq "SCALAR" && reftype($base) eq "SCALAR" && reftype($old) eq "SCALAR") {
+            if (!eval_host_same(${$old}, ${$new})) { ${$old} = ${$new}; }
+            return $old;
+        }
+        return $new;
+    }
+    if (eval_host_kind($old) ne $k || eval_host_kind($base) ne $k || ref($old) ne ref($new)) { return $new; }
+    if (core::refaddr($old) == core::refaddr($new)) { return $old; }
+    my str $ad = "" . core::refaddr($new);
+    if (exists($memo->{$ad})) { return $memo->{$ad}; }
+    $memo->{$ad} = $old;
+    if ($k eq "ARRAY") {
+        my int $nn = scalar(@{$new});
+        my int $bn = scalar(@{$base});
+        my int $i = 0;
+        if ($nn < $bn && scalar(@{$old}) > $nn) { splice(@{$old}, $nn); }
+        while ($i < $nn) {
+            if ($i >= $bn) { push(@{$old}, $new->[$i]); }
+            elsif ($i < scalar(@{$old})) {
+                my scalar $m = eval_host_merge($old->[$i], $base->[$i], $new->[$i], $memo);
+                if (!eval_host_same($old->[$i], $m)) { $old->[$i] = $m; }
+            }
+            $i = $i + 1;
+        }
+        return $old;
+    }
+    foreach my str $dk (keys(%{$base})) {
+        if (!exists($new->{$dk})) { delete($old->{$dk}); }
+    }
+    foreach my str $nk (keys(%{$new})) {
+        if (!exists($base->{$nk})) { $old->{$nk} = $new->{$nk}; next; }
+        if (!exists($old->{$nk})) { next; }
+        my scalar $mv = eval_host_merge($old->{$nk}, $base->{$nk}, $new->{$nk}, $memo);
+        if (!eval_host_same($old->{$nk}, $mv)) { $old->{$nk} = $mv; }
+    }
+    return $old;
+}
+
+func eval_host_sync(int $phase, scalar $store) scalar {
+    if ($phase == 0) { return eval_host_in(); }
+    eval_host_out($store);
+    return undef;
+}
+
 # The VM's global key of a session variable: arrays / hashes are "@x" /
 # "Pkg::@x" (vm_compiler.c resolve_global_var_key_sig), so `my @x` and a
 # later `my $x` are two variables.
@@ -1320,6 +1506,7 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
     my int $had_vm_exc = 0;
     my scalar $vm_exc = undef;
     my int $locked = 0;
+    my int $outer_vm = 0;   # called from code an eval is running
     __C__ {
         eval_vm_lock();
         strada_decref(locked);
@@ -1333,8 +1520,11 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                 vm_export_globals(es_pre->vms[es_pre->depth - 1], globals_ref);
                 g_eval_store_gen++;
                 es_pre->vms[es_pre->depth - 1]->eval_sync_gen = g_eval_store_gen;
+                strada_decref(outer_vm);
+                outer_vm = STRADA_MAKE_TAGGED_INT(1);
             }
         }
+        if ($outer_vm == 1 && scalar(keys(%g_eval_host_base)) > 0) { eval_host_out($globals_ref); }
         my str $prev_vm_pkg = $g_eval_vm_pkg;
         my scalar $units = split_eval_units_ex($trimmed, $prev_vm_pkg, $is_load);
         my str $next_vm_pkg = $units->{"last_pkg"};
@@ -1440,6 +1630,8 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
             $program->{"import_call_count"} = scalar(@ic_keep);
         }
 
+        eval_host_scan($program, $tokens, $prev_vm_pkg);
+
         # Collect global declarations introduced by this call (after prior persistent decls)
         my hash %newly_declared = ();
         my hash %skip_seed = ();
@@ -1457,7 +1649,8 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                     $gn = $gpkg . "::" . $gn;
                 }
                 $gn = eval_vm_gkey($gn, defined($pg->{"sigil"}) ? ("" . $pg->{"sigil"}) : "$");
-                if (length($gn) > 0) {
+                # (the parser declares @P::x that no package of the input declares)
+                if (length($gn) > 0 && !($pg->{"type"} == NI::OUR_DECL && exists($g_eval_host_names{$gn}))) {
                     my int $has_init = (defined($pg->{"init"}) && (length(ref($pg->{"init"})) > 0 || $pg->{"init"} != 0)) ? 1 : 0;
                     if (!($pg->{"type"} == NI::OUR_DECL && exists(%g_eval_vm_our_names, $gn) && $has_init == 0)) {
                         $newly_declared{$gn} = 1;
@@ -1532,6 +1725,7 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
         }
 
         # Compile to bytecode under lock, commit persistent declarations before execution so nested/threaded eval sees them
+        foreach my str $hov (keys(%g_eval_host_ours)) { delete($skip_seed{$hov}); }
         my scalar $skip_ref = \%skip_seed;
         my array @class_list = ();
         {
@@ -1671,6 +1865,16 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
             $g_eval_vm_funcs{$fnk} = $new_funcs{$fnk};
         }
 
+        # a `my` of this input that has the name of a shared variable
+        foreach my str $mvn (keys(%added_our)) { delete($g_eval_host_ours{$mvn}); }
+        my scalar $host_vals = eval_host_in();
+        my int $host_on = scalar(keys(%{$host_vals}));
+        my scalar $host_sync = undef;
+        if ($host_on > 0) { $host_sync = func (int $ph, scalar $st) { return eval_host_sync($ph, $st); }; }
+        # what the VM holds when the eval throws (the session keeps nothing)
+        my hash %thrown = ();
+        my scalar $thrown_ref = \%thrown;
+        my int $nested = 0;
         __C__ {
             VMProgram *exec_vprog = (VMProgram *)(uintptr_t)strada_to_int(vprog_handle);
             char *ebuf = strada_to_str(eval_entry_name);
@@ -1693,7 +1897,16 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                 VM *vvm = vm_new(exec_vprog);
                 vvm->trap_uncaught = 1;
                 vvm->eval_epoch = g_eval_epoch;
+                vm_conv_begin();
                 vm_seed_globals(vvm, globals_ref, skip_ref);
+                if (strada_to_int(host_on)) {
+                    vm_seed_globals(vvm, host_vals, NULL);
+                    StradaValue *old_sync = g_eval_host_sync;
+                    strada_incref(host_sync);
+                    g_eval_host_sync = host_sync;
+                    if (old_sync) strada_decref(old_sync);
+                }
+                vm_conv_end();
                 vvm->eval_sync_gen = g_eval_store_gen;
                 int pushed = 0;
                 if (es_run->depth < EVAL_ACTIVE_MAX) {
@@ -1762,6 +1975,8 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                     vm_export_globals(vvm, globals_ref);
                     g_eval_store_gen++;
                     vvm->eval_sync_gen = g_eval_store_gen;
+                } else if (strada_to_int(host_on)) {
+                    vm_export_globals(vvm, thrown_ref);
                 }
                 if (conv_span) { vm_conv_end(); conv_span = 0; }
                 if (!strada_to_int(had_vm_exc)) {
@@ -1771,6 +1986,8 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
                         VM *pvm = es_run->vms[es_run->depth - 1];
                         vm_seed_globals(pvm, globals_ref, NULL);
                         pvm->eval_sync_gen = g_eval_store_gen;
+                        strada_decref(nested);
+                        nested = STRADA_MAKE_TAGGED_INT(1);
                     }
                     /* keep the latest VM: host calls of eval-defined methods
                      * run there */
@@ -1788,6 +2005,16 @@ func eval_string_vm_ex(str $code, str $filename, scalar $extra_libs, int $is_loa
             }
             free(ebuf);
             vm_program_free(exec_vprog);
+        }
+        if ($host_on > 0) {
+            eval_host_out($had_vm_exc == 1 ? $thrown_ref : $globals_ref);
+            if ($nested == 1 || $had_vm_exc == 1) {
+                $host_vals = eval_host_in();
+                __C__ {
+                    EvalActiveStack *es_n = eval_active_stack_get();
+                    if (es_n->depth > 0 && es_n->vms[es_n->depth - 1]) vm_seed_globals(es_n->vms[es_n->depth - 1], host_vals, NULL);
+                }
+            }
         }
         if ($had_vm_exc == 1) {
             $g_eval_vm_pkg = $rb_pkg;

@@ -70,7 +70,10 @@ skip_bench() {
 # bench_exceptions never ended.
 icount() {  # icount CMD... -> instruction count on stdout, empty on failure
     local out
-    out=$(cd "$ROOT/benchmarks" && timeout 1800 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 >/dev/null) || return 1
+    # a fixed environment: every variable costs the program's start about 500
+    # instructions, and bench_startup in the VM moved by 1.6% with the shell
+    # the gate was called from
+    out=$(cd "$ROOT/benchmarks" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$W" LC_ALL=C.UTF-8 timeout 1800 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 >/dev/null) || return 1
     echo "$out" | grep -o "refs: *[0-9,]*" | tail -1 | tr -dc 0-9
 }
 
@@ -81,7 +84,7 @@ VG_ID="$(valgrind --version 2>/dev/null) cachegrind"
 # cached_count KIND NAME FILE... -> the remembered count for these files, or
 # nothing. The key covers the files' contents and the valgrind version.
 cache_key() {
-    { echo "$VG_ID"; cat "$@" | sha256sum; } | sha256sum | cut -c1-40
+    { echo "$VG_ID env-i"; cat "$@" | sha256sum; } | sha256sum | cut -c1-40
 }
 cached_count() {  # cached_count KEY
     [ $NOCACHE = 1 ] && return 1

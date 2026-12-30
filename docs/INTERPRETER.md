@@ -118,6 +118,21 @@ Strada::Interpreter::reset();
 
 When a compiled program uses `use Eval;` (`Strada::Interpreter::eval_string()`, `eval_string_vm()`, `eval()`), `strada` automatically detects the VM headers and links `runtime/vm.o` and `runtime/vm_compiler.o` with `-rdynamic`. `set_eval_backend()` and `eval_with()` remain as compatibility wrappers that always execute on the bytecode VM.
 
+**The program's `our` variables.** Eval code reads and changes them under their
+full names, or after an `our` line of its own:
+
+```strada
+our $count = 5;
+Strada::Interpreter::eval('$main::count = $main::count + 1;');        # $count is 6
+Strada::Interpreter::eval('our $count; $count = $count * 2;');        # 12
+```
+
+Arrays and hashes are changed in place. They are copied into the eval and
+compared afterwards, so name a large one only where it is needed. Eval code does
+not see the program's `my` variables or its functions, and it cannot reach into
+the program's objects (an error says so); a compiled program's objects answer
+method calls.
+
 ## Architecture
 
 ### Bytecode VM

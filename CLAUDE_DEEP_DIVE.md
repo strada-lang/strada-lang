@@ -2754,6 +2754,16 @@ Runtime pieces added alongside the compiler changes listed in CLAUDE.md:
   is behind `g_eval_store_gen`, and afterwards exports the target and
   re-seeds the running eval. `reset()` bumps `g_eval_epoch`, so old VMs stop
   syncing.
+- **The host's `our` variables (2026-12-30).** `eval_host_scan` notes the
+  qualified names (`pq`) and `our` names of the input that exist in the host's
+  global registry (`core::global_get`, the same keys compiled and in the VM).
+  `eval_host_in` returns `{ VM key => value }`, seeded over the session store,
+  and keeps a snapshot (`%g_eval_host_base`); `eval_host_out` merges three ways
+  (host value, snapshot, what the VM exported) and writes in place only what the
+  VM changed. The foreign-call hook does the same through the closure
+  `g_eval_host_sync`, which takes the store as an argument: under strada-interp
+  the C static holds a copy of `%g_eval_vm_globals`. A name declared with `my` in
+  the session is the session's.
 - **Host OOP.** After each compile, `eval_register_host_classes` calls
   `strada_inherit` for the program's inherits table and registers an
   `AUTOLOAD` (`eval_host_autoload`) for every package that has functions in

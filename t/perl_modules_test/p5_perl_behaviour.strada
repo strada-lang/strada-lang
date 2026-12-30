@@ -28,5 +28,10 @@ func main() int {
     say("match_g leaves $1 to its caller: " . $mo);
     say("can on an object whose text asks can: " . Txt->new());
     my @ic = ("main", "a"); P5::import_class(\@ic, "Txt"); my @id = ("Txt", "a"); P5::import_class(\@id, "Txt"); show(@ic, @id);
+    my $dd = P5::eval_string("\$VAR1 = { 'a' => [1, -2.5, undef], b => bless({ n => 'it\\'s' }, 'Txt'), };");
+    show($dd->{"a"}[1], defined($dd->{"a"}[2]) ? 1 : 0, ref($dd->{"b"}), $dd->{"b"}{"n"});
+    my $ev = P5::eval_string("1 + 2 * 3"); my @el = P5::eval_string("(1, 'b', 0x10)"); show($ev, @el);
+    show(P5::binop("<=", 3, 4) ? 1 : 0, P5::binop(".", 3, 4), P5::op_text("> 5", 6) ? 1 : 0, P5::eval_one("'q'"));
+    foreach my $code ("system('ls')", "1 + 2", "\$x") { try { show(P5::eval_one($code)); } catch ($e) { show($e =~ /^Not converted from Perl: eval of a string at /  ? "refused" : $e); } }
     return 0;
 }

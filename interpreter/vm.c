@@ -8148,7 +8148,22 @@ static __attribute__((noinline, cold)) int vm_store_denied(VM *vm, VMValue *cp, 
             VMValue wt = vm_unwrap_weak_gc(vm, c, NULL, 0);
             if (!VM_IS_PTR(wt) || VM_PTR_TYPE(wt) != (want_array ? VM_OBJ_HASH : VM_OBJ_ARRAY)) return 0;
         }
-        if (t == VM_OBJ_NATIVE_SV || t == VM_OBJ_CELL) return 0;
+        if (t == VM_OBJ_NATIVE_SV) {
+            /* an object of the program that runs this eval: its class is not
+             * known here. It read as undef, and a store was lost. */
+            StradaValue *ns = ((VMNativeSV*)VM_TO_PTR(c))->sv;
+            if (ns && !STRADA_IS_TAGGED_INT(ns) && ns->type == STRADA_REF && !strada_is_slot_ref(ns)
+                && ns->meta && ns->meta->blessed_package && ns->value.rv && !STRADA_IS_TAGGED_INT(ns->value.rv)
+                && (ns->value.rv->type == STRADA_HASH || ns->value.rv->type == STRADA_ARRAY)) {
+                char nm[320];
+                snprintf(nm, sizeof(nm), "Cannot reach into a '%.120s' object of the calling program from eval code (its methods can be called)", ns->meta->blessed_package);
+                vm->pending_exc = vm_str(nm);
+                vm->has_pending_exc = 1;
+                return 1;
+            }
+            return 0;
+        }
+        if (t == VM_OBJ_CELL) return 0;
     }
     if (!through && (!VM_IS_PTR(c) || VM_PTR_TYPE(c) == VM_OBJ_STR || VM_PTR_TYPE(c) == VM_OBJ_STRBUF)) {
         char tb[64], m[160]; size_t n = 0;

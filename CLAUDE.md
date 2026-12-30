@@ -542,7 +542,9 @@ run: 13.5 minutes fell to 5.8 when only the interpreter had changed.
 It counts instructions (cachegrind; callgrind until 2026-12-29) for every `benchmarks/bench_*.strada`,
 compiled at `-O2` and in the VM (the VM on scaled copies: literals >= 10000
 divided by 10), and fails when any needs more than 1% more than the baseline.
-Counts do not depend on machine load; two identical runs differ by under
+The programs run in a fixed environment (`env -i`, 2026-12-30): each
+variable of the calling shell cost a start about 500 instructions, and the VM's
+bench_startup failed with unchanged code. Counts do not depend on machine load; two identical runs differ by under
 0.1%. One benchmark per core at a time (`BENCH_GATE_JOBS`): 55 seconds
 on 16 cores; needs a full `make` and
 `make interpreter` first (optimized builds, not `QUICK`/`DEV`). Left out:
@@ -6233,6 +6235,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   error). VM: `return core::global_get(K)` of a stored array is one reference.
   Tests `my_in_file_level_initializer`, `return_of_a_stored_array`.
 - `Test::can_ok` / `isa_ok` take a class name, as Test::More's do.
+- **lib/Eval: the program's `our` variables (2026-12-30)**: `$main::g`, `@Pkg::x`
+  and `our $x;` in eval code are the variables of the program that calls it (they
+  read as undef, without a message). The VM works on copies: `eval_host_in` gives
+  them, `eval_host_out` stores in place what the eval changed, also when it throws
+  and around calls of closures it made ("The program's variables",
+  lib/Strada/Interpreter.strada). Only names the text mentions are copied, so a
+  big container named in every eval costs its size. Reaching into an object of the
+  program (`$main::o->{k}`) throws; under strada-interp so do its methods. The
+  program's functions are still unknown to eval code. Test
+  `t/audit_r20/eval_host_vars.strada`, leak test `test_eval_host_vars`.
+- `P5::eval_string` / `eval_text` / `eval_one` read data from a text (numbers,
+  lists, Data::Dumper's output) and throw for code; `P5::binop`, `P5::op_text`.
+  perl2strada writes them for `eval STRING`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

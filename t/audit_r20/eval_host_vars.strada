@@ -1,0 +1,45 @@
+# Eval code and the `our` variables of the program that calls it: they are the
+# same variables (they read as undef in the eval, without a message).
+use lib "lib";
+use Eval;
+
+package Conf;
+our $name = "conf";
+our @list = (1, 2);
+our %map = (a => 1, deep => { n => [1, 2] });
+
+package Obj;
+func new($c, $n) { return bless({ n => $n }, "Obj"); }
+func n($self) { return $self->{"n"}; }
+
+package main;
+our $g = 5;
+our int $cnt = 1;
+our $cb = func ($x) { return $x + 100; };
+our $obj;
+our @big = (1, 2, 3);
+our $untouched = "same";
+
+func ev($code) { try { return Strada::Interpreter::eval($code); } catch ($e) { return "ERR " . $e; } }
+func main() int {
+    say("read: ", ev('$main::g + 1;'), " ", ev('$Conf::name;'), " ", ev('join(",", @Conf::list);'), " ", ev('$Conf::map{"deep"}{"n"}[1];'));
+    ev('$main::g = 7; $main::cnt += 2; $Conf::name .= "!";');
+    say("written: ", $g, " ", $cnt, " ", $Conf::name);
+    my $ref = \@Conf::list; my $deep = $Conf::map{"deep"};
+    ev('push(@Conf::list, 3); $Conf::list[0] = "x"; $Conf::map{"b"} = 2; delete($Conf::map{"a"}); push(@{$Conf::map{"deep"}{"n"}}, 3);');
+    say("in place: ", join(",", @{$ref}), " ", join(",", sort(keys(%Conf::map))), " ", join(",", @{$deep->{"n"}}));
+    say("our: ", ev('our $g; $g * 2;'), " ", ev('our @big; pop(@big); scalar(@big);'), " ", scalar(@big));
+    my $f = ev('func ($n) { $main::g = $main::g + $n; return $main::g; };');
+    $g = 20; say("closure: ", $f->(1), " ", $g); $g = 50; say("again: ", $f->(2), " ", $g);
+    say("thrown: ", ev('$main::g = 99; die("stop\n");') =~ /stop/ ? "ERR" : "none", " ", $g);
+    say("my is its own: ", ev('my $untouched = "eval"; $untouched;'), " ", $untouched);
+    say("later eval: ", ev('$untouched;'), " ", $untouched);
+    say("callback: ", $cb->(1)); ev('$main::g = 1;'); say("callback kept: ", $cb->(2));
+    $obj = Obj->new(3); my $same = $obj;
+    # (under strada-interp the program's own methods cannot be called: an error)
+    say("object: ", ev('$main::obj->n();') =~ /^(?:3$|ERR Can't locate method)/ ? "method" : "none", " ", ev('$main::obj->{"n"} = 4;') =~ /^ERR Cannot reach into a 'Obj' object/ ? "error" : "none", " ", ev('$main::obj->{"n"};') =~ /^ERR/ ? "error" : "none", " ", $same->n(), " ", $same == $obj ? "same" : "other");
+    say("unset: ", defined(ev('$main::nosuch;')) ? "defined" : "undef");
+    @Conf::list = (9); say("refilled: ", ev('join(",", @Conf::list);'));
+    say("negative: ", ev('@Conf::list = (); scalar(@Conf::list);'), " ", scalar(@Conf::list));
+    return 0;
+}

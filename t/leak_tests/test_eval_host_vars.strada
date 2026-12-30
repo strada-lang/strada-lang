@@ -1,0 +1,17 @@
+# Leak test: eval code that reads and changes the program's `our` variables,
+# throws, and is called back through a closure.
+use lib "lib";
+use Eval;
+our $g = 1; our @l = (1, 2); our %h = (a => { b => [1] });
+func main() int {
+    my $f = Strada::Interpreter::eval('func ($n) { $main::g = $main::g + $n; push(@main::l, $n); return $main::g; };');
+    my $i = 0;
+    while ($i < 15) {
+        $f->($i);
+        Strada::Interpreter::eval('push(@{$main::h{"a"}{"b"}}, "x" . $main::g); $main::h{"k" . $main::g} = [1, 2]; pop(@main::l);');
+        try { Strada::Interpreter::eval('$main::g = $main::g + 1; die("no\n");'); } catch ($e) { }
+        $i++;
+    }
+    say($g, " ", scalar(@l), " ", scalar(@{$h{"a"}{"b"}}), " ", scalar(keys(%h)));
+    return 0;
+}

@@ -21,7 +21,7 @@ c:bench_regex 9519730193
 c:bench_round5 10085563686
 c:bench_sort 4946174423
 c:bench_sprintf 9425146700
-c:bench_startup 188973
+c:bench_startup 164176
 c:bench_strings 1002939929
 c:bench_utf8 2980121471
 v:bench_array_hash 183612292
@@ -42,6 +42,6 @@ v:bench_regex 944859392
 v:bench_round5 9968248743
 v:bench_sort 886165926
 v:bench_sprintf 2079694598
-v:bench_startup 2434356
+v:bench_startup 2463530
 v:bench_strings 199461725
 v:bench_utf8 483495799
