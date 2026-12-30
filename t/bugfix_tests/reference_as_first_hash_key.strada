@@ -1,0 +1,16 @@
+# EXPECT: 1 1 1 2 v ARRAY 2 1 a,b,c
+# A list for a hash whose first item is an array reference: the reference is
+# a key like any other. It was read as a list of [key, value] pairs, and
+# ([], "") gave no key at all in the VM.
+func main() int {
+    my $r = [1, 2]; my @o;
+    my %a = ($r => 1); push(@o, scalar(keys(%a)));
+    my @t = ([], ""); my %b = @t; push(@o, scalar(keys(%b)));
+    my $h = {@t}; push(@o, scalar(keys(%{$h})));
+    my %c = ([1, 2], [3, 4], [5, 6]); push(@o, scalar(keys(%c)));
+    %c = ($r, "v"); push(@o, $c{$r}, substr((keys(%c))[0], 0, 5));
+    my %d = map { [$_, 1] } (1, 2, 3); push(@o, scalar(keys(%d)));
+    %d = map { ($_ => 1) } ("x"); push(@o, scalar(keys(%d)));
+    my %e = map { $_ => 1 } ("c", "a", "b"); push(@o, join(",", sort(keys(%e))));
+    say(join(" ", @o)); return 0;
+}

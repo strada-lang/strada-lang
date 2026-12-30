@@ -4328,6 +4328,9 @@ func sem_funcref_with_defaults(scalar $ctx, scalar $expr) int {
         $expr->{$frd_nkey} = $frd_anon->{$frd_nkey};
         $frd_k = $frd_k + 1;
     }
+    # one C function for every \&f of this f: it is the reference's address
+    $expr->{"fr_key"} = "" . $frd_info->{"c_name"};
+    if ($expr->{"fr_key"} eq "") { $expr->{"fr_key"} = $frd_name; }
     analyze_expression($ctx, $expr);
     return 1;
 }

@@ -577,7 +577,7 @@ A mistake in a template is an error with Perl's message (`Invalid type 'y' in pa
 | `core::errno()` | `→ int` | Current errno. |
 | `core::caller(level)` | `int → hash` | Returns hash with function/file/line (undef if there is no such frame). level=0 is immediate caller. |
 | `core::stack_trace()` | `→ str` | Format current call stack. |
-| `core::wantarray()` | `→ int` | 1 in array context, 0 otherwise. |
+| `core::wantarray()` | `→ int` | 1 when the caller wants a list, 0 when it wants one value, undef when the call is a statement of its own. |
 | `core::wanthash()` | `→ int` | 1 if caller expects a hash. |
 | `core::wantscalar()` | `→ int` | 1 in scalar context. |
 | `core::set_recursion_limit(n)` | `int → int` | Set max sub recursion depth. |

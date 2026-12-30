@@ -6048,6 +6048,17 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     `logic_right_side_one_value`.
   - `scalar(CALL)` of an object made of an array is the object (compiled counted
     its elements). Test `scalar_of_a_returned_object`.
+  - A list for a hash whose first item is an array reference is keys and values
+    like any other; both backends read it as a list of `[key, value]` pairs
+    (`my %seen = ($aref => 1)`). Test `reference_as_first_hash_key`.
+  - A function may be named `_` (compiled: a C error). `croak`, `confess`,
+    `shortmess` with one reference pass it on as it is, as Perl's. Tests
+    `function_named_underscore`, `carp_with_an_object`.
+  - `wantarray()` is undef when the call is a statement of its own (it was 0):
+    call context 4 on both backends. `ctx_mark_void` (AST.strada) marks such
+    calls (`void_pos`), also behind `&&`, `||`, `?:` and statement modifiers,
+    not as the last statement of a block that gives a value. New code that
+    tests a call context must expect 4. Test `wantarray_in_void_context`.
 
 - **`local` on elements, `$&`, the last `;` (2026-12-28, the user's request)**.
   Tests `local_on_elements`, `local_elements_per_task`; leak test
@@ -6067,6 +6078,15 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     statement: use it for every statement end. A function without `return`
     still gives undef (Perl: its last value).
   - `\%{$u}` / `\@{$u}` with `$u` undef creates the container, as an element did.
+
+- **Code references compare as in Perl (2026-12-30)**: `\&f == \&f`, their text
+  and their hash key are the same each time (each had an address of its own). The
+  address of a code reference without captured variables is its function's
+  (`strada_closure_addr`, VM `vm_closure_addr`); `\&f` of an f with default
+  values is made by one C function per f (`fr_key`). Test
+  `code_reference_identity`. `Strada::JIT::tmpdir()` is the session's directory;
+  `t_phase5_vm_eval_jit` guessed it from `/tmp` and failed when another JIT test
+  ran beside it.
 
 ### Stack Traces and Introspection
 

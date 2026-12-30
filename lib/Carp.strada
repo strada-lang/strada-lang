@@ -131,13 +131,20 @@ private func join_msg(scalar $args) str {
     return $m;
 }
 
+# One reference is the exception itself: nothing is added to it (Perl)
+private func is_object(scalar $args) int {
+    return scalar(@{$args}) == 1 && ref($args->[0]) ne "" ? 1 : 0;
+}
+
 # shortmess(MSG) - MSG plus " at FILE line N." of the caller's caller
-func shortmess(scalar ...@msg) str {
+func shortmess(scalar ...@msg) scalar {
+    if (is_object(\@msg)) { return $msg[0]; }
     return Carp::join_msg(\@msg) . Carp::where(1) . "\n";
 }
 
 # longmess(MSG) - shortmess plus a stack trace
-func longmess(scalar ...@msg) str {
+func longmess(scalar ...@msg) scalar {
+    if (is_object(\@msg)) { return $msg[0]; }
     my str $trace = core::stack_trace();
     my str $m = Carp::join_msg(\@msg) . Carp::where(2) . "\n";
     if (length($trace) > 0) {
@@ -150,10 +157,12 @@ func longmess(scalar ...@msg) str {
 }
 
 func croak(scalar ...@msg) void {
+    if (is_object(\@msg)) { die($msg[0]); }
     die(Carp::join_msg(\@msg) . Carp::where(1) . "\n");
 }
 
 func confess(scalar ...@msg) void {
+    if (is_object(\@msg)) { die($msg[0]); }
     my str $trace = core::stack_trace();
     my str $m = Carp::join_msg(\@msg) . Carp::where(1) . "\n";
     if (length($trace) > 0) {

@@ -464,6 +464,8 @@ func codegen_new(str $filename, int $debug_info, int $enable_profiling, int $ena
     $cg{"anon_func_counter"} = 0;  # Counter for unique anonymous function names
     $cg{"anon_func_decls"} = "";   # Forward declarations for anonymous functions
     $cg{"anon_func_defs"} = "";    # Function definitions for anonymous functions
+    my hash %fr_funcs = ();
+    $cg{"fr_funcs"} = \%fr_funcs;  # \&f of a function with default values: its closure's C function
     $cg{"in_anon_func"} = 0;       # Track if inside anonymous function
     $cg{"anon_param_str"} = "";    # Comma-separated param names
     $cg{"anon_local_str"} = "";    # Comma-separated local names

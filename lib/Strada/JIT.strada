@@ -3584,6 +3584,12 @@ func reset() void {
     }
 }
 
+# The directory the snippets are compiled in ("/tmp" before init() and after
+# reset()).
+func tmpdir() str {
+    return $g_tmpdir;
+}
+
 # Enable/disable debug mode (shows generated source)
 func debug(int $enabled) void {
     $g_debug = $enabled;

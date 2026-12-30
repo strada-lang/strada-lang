@@ -1,0 +1,17 @@
+# EXPECT: HASH 7 HASH x7:1 HASH
+# croak / confess / shortmess with one reference throw that reference (Perl);
+# they threw its text.
+use lib "lib"; use Carp;
+package M;
+func f($x) { Carp::croak($x); }
+func g($x) { Carp::confess($x); }
+func h() { Carp::croak("x", 7); }
+package main;
+func main() int {
+    my @o;
+    try { M::f({ code => 7 }); } catch ($e) { push(@o, ref($e), $e->{code}); }
+    try { M::g({}); } catch ($e) { push(@o, ref($e)); }
+    try { M::h(); } catch ($e) { push(@o, substr($e, 0, 2) . ":" . ($e =~ / line \d+\.$/ ? 1 : 0)); }
+    push(@o, ref(Carp::shortmess({})));
+    say(join(" ", @o)); return 0;
+}

@@ -1,0 +1,10 @@
+# EXPECT: <a> 12 <b>
+# A function named _ (as gettext's) beside $_: compiled code did not build.
+func _($s) { return "<" . $s . ">"; }
+func main() int {
+    my $n = "";
+    foreach (1, 2) { $n .= $_; }
+    my $f = \&_;
+    say(_("a"), " ", $n, " ", $f->("b"));
+    return 0;
+}

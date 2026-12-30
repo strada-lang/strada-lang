@@ -3270,6 +3270,14 @@ int64_t strada_str_to_i64(const char *p) {
     return (int64_t)v;   /* strtoll already saturates on ERANGE */
 }
 
+/* The address of a code reference: of the function when it has no captured
+ * variables (every \&f is a value of its own here, one CV in Perl, so
+ * \&f == \&f and a handler can be found again in a list), else its own. */
+static void *strada_closure_addr(StradaValue *sv) {
+    StradaClosure *cl = (StradaClosure *)sv->value.ptr;
+    if (cl && cl->capture_count == 0 && cl->func_ptr && cl->param_count >= -1 && !SV_BLESSED(sv)) return cl->func_ptr;
+    return (void *)sv;
+}
 static int64_t strada_to_int_d(StradaValue *sv, int depth) {
     if (STRADA_IS_TAGGED_INT(sv)) return STRADA_TAGGED_INT_VAL(sv);
     if (!sv) return 0;
@@ -3362,7 +3370,7 @@ static int64_t strada_to_int_d(StradaValue *sv, int depth) {
             if (SV_BLESSED(sv)) return (int64_t)(intptr_t)sv;
             return sv->value.hv ? (int64_t)sv->value.hv->num_entries : 0;
         case STRADA_CLOSURE:
-            return (int64_t)(intptr_t)sv;
+            return (int64_t)(intptr_t)strada_closure_addr(sv);
         case STRADA_CPOINTER:
             return (int64_t)(intptr_t)sv->value.ptr;
         case STRADA_UNDEF:
@@ -3686,7 +3694,7 @@ static double strada_to_num_d(StradaValue *sv, int depth) {
              * of the underlying CV so `\\&fn1 == \\&fn2` is false for
              * distinct subs. Without this, all coderefs numified to 0
              * and `==` reported them all equal. */
-            return (double)(intptr_t)sv;
+            return (double)(intptr_t)strada_closure_addr(sv);
         case STRADA_CPOINTER:
             /* Same idea for CPOINTER — perla stores Perl `\\&sub` refs as
              * CPOINTER wrapping the C function pointer. Use that pointer
@@ -3864,7 +3872,7 @@ char* strada_to_str(StradaValue *sv) {
              * because strada_to_str fell through to strdup("") for
              * STRADA_CLOSURE values (perla returns closures directly,
              * not wrapped in STRADA_REF). */
-            snprintf(buf, sizeof(buf), "CODE(%p)", (void*)sv);
+            snprintf(buf, sizeof(buf), "CODE(%p)", strada_closure_addr(sv));
             return strdup(buf);
         case STRADA_REF:
             /* If perla has registered a stringification overload hook,
@@ -13753,8 +13761,14 @@ int strada_wantarray(void) {
     return strada_call_context == 1;
 }
 
+/* wantarray(): 1 list, 0 one value, undef when nobody reads the value */
+StradaValue *strada_wantarray_sv(void) {
+    if (strada_call_context == 4) return strada_new_undef();
+    return strada_new_int(strada_call_context == 1);
+}
+
 int strada_wantscalar(void) {
-    return strada_call_context == 0;
+    return strada_call_context == 0 || strada_call_context == 4;
 }
 
 int strada_wanthash(void) {
@@ -31988,61 +32002,6 @@ StradaValue* strada_hash_from_flat_array(StradaValue *arr) {
         return result;
     }
 
-    /* Check if this is an array-of-pairs: [[k,v], [k,v], ...] */
-    /* Pairs may be STRADA_ARRAY directly or STRADA_REF to an array */
-    if (src->size > 0 && src->elements[src->head]) {
-        StradaValue *first = strada_unwrap_ref_safe(src->elements[src->head]);
-        StradaArray *first_av = NULL;
-        /* Tagged-int guard: range-produced keys (map { $_ => 1 } (1..N))
-         * are tagged pointers — dereferencing ->type segfaulted. */
-        if (first && !STRADA_IS_TAGGED_INT(first) && first->type == STRADA_ARRAY) {
-            first_av = first->value.av;
-        }
-        if (first_av && first_av->size >= 2) {
-            for (size_t i = 0; i < src->size; i++) {
-                StradaValue *elem = strada_unwrap_ref_safe(src->elements[src->head + i]);
-                StradaArray *pair_av = NULL;
-                if (elem && !STRADA_IS_TAGGED_INT(elem) && elem->type == STRADA_ARRAY) {
-                    pair_av = elem->value.av;
-                }
-                /* If this element is itself a *list of pairs* (e.g. produced by a
-                 * ternary or function call inside a `(k=>v, EXPR, k=>v)` literal
-                 * where EXPR returns several key/value pairs), splat those pairs
-                 * into the outer hash rather than treating the whole list as one
-                 * key/value with a stringified-array key. Detection: pair_av's
-                 * first element is itself a 2+-elem array (ref or direct). */
-                int is_nested_pair_list = 0;
-                if (pair_av && pair_av->size > 0) {
-                    StradaValue *inner_first = strada_unwrap_ref_safe(pair_av->elements[pair_av->head]);
-                    StradaArray *inner_first_av = NULL;
-                    if (inner_first && !STRADA_IS_TAGGED_INT(inner_first) && inner_first->type == STRADA_ARRAY) {
-                        inner_first_av = inner_first->value.av;
-                    }
-                    if (inner_first_av && inner_first_av->size >= 2) {
-                        is_nested_pair_list = 1;
-                    }
-                }
-                if (is_nested_pair_list) {
-                    for (size_t j = 0; j < pair_av->size; j++) {
-                        StradaValue *sub = strada_unwrap_ref_safe(pair_av->elements[pair_av->head + j]);
-                        StradaArray *sub_av = NULL;
-                        if (sub && !STRADA_IS_TAGGED_INT(sub) && sub->type == STRADA_ARRAY) {
-                            sub_av = sub->value.av;
-                        }
-                        if (sub_av && sub_av->size >= 2) {
-                            strada_hash_set_sv(result->value.hv, sub_av->elements[sub_av->head], sub_av->elements[sub_av->head + 1]);
-                        }
-                    }
-                } else if (pair_av && pair_av->size >= 2) {
-                    strada_hash_set_sv(result->value.hv, pair_av->elements[pair_av->head], pair_av->elements[pair_av->head + 1]);
-                }
-            }
-            strada_cleanup_pop();
-            strada_cleanup_pop_decref(arr);
-            return result;
-        }
-    }
-
     /* Iterate in pairs: [0]=key, [1]=val, [2]=key, [3]=val, ... */
     /* (an odd list: the last key gets undef, as in Perl) */
     for (size_t i = 0; i < src->size; i += 2) {
@@ -46910,7 +46869,8 @@ static inline int ncmp_addr(StradaValue *sv, intptr_t *addr) {
 StradaValue *strada_refaddr(StradaValue *sv) {
     if (!sv || STRADA_IS_TAGGED_INT(sv)) return strada_new_undef();
     if (sv->type == STRADA_REF) return strada_new_int((int64_t)(intptr_t)STRADA_REF_ADDR(sv));
-    if (sv->type == STRADA_HASH || sv->type == STRADA_ARRAY || sv->type == STRADA_CLOSURE)
+    if (sv->type == STRADA_CLOSURE) return strada_new_int((int64_t)(intptr_t)strada_closure_addr(sv));
+    if (sv->type == STRADA_HASH || sv->type == STRADA_ARRAY)
         return strada_new_int((int64_t)(intptr_t)sv);
     return strada_new_undef();
 }

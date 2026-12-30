@@ -1920,7 +1920,7 @@ void strada_set_recursion_limit(int limit);  /* Set max recursion depth (0 = dis
 int strada_get_recursion_limit(void);        /* Get current limit */
 
 /* Dynamic return type (wantarray) support */
-/* Context values: 0=scalar, 1=array, 2=hash */
+/* Context values: 0=scalar, 1=array, 2=hash, 4=nobody reads the value */
 #ifdef STRADA_TCC_COMPAT
 #define strada_call_context (*strada_call_context_ptr())
 #else
@@ -1933,6 +1933,7 @@ extern __thread int strada_call_context;
 void strada_set_call_context(int ctx);
 int *strada_call_context_ptr(void);
 int strada_wantarray(void);
+StradaValue *strada_wantarray_sv(void);
 int strada_wantscalar(void);
 int strada_wanthash(void);
 

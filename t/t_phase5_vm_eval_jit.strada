@@ -11,30 +11,6 @@ func ok(int $cond, str $label) void {
     }
 }
 
-func snapshot_jit_dirs() hash {
-    my hash %seen = ();
-    my array @entries = core::readdir("/tmp");
-    foreach my str $e (@entries) {
-        if (index($e, "strada_jit_") == 0) {
-            my str $full = "/tmp/" . $e;
-            if (core::is_dir($full) == 1) {
-                $seen{$full} = 1;
-            }
-        }
-    }
-    return %seen;
-}
-
-func find_new_jit_dir(hash %before) str {
-    my hash %after = snapshot_jit_dirs();
-    foreach my str $k (keys(%after)) {
-        if (!exists(%before, $k)) {
-            return $k;
-        }
-    }
-    return "";
-}
-
 func count_real_entries(str $dir) int {
     my array @entries = core::readdir($dir);
     my int $c = 0;
@@ -118,10 +94,9 @@ func test_eval_module() void {
 }
 
 func test_jit_module() str {
-    my hash %before1 = snapshot_jit_dirs();
     Strada::JIT::init();
-    my str $dir1 = find_new_jit_dir(%before1);
-    ok($dir1 ne "" && core::is_dir($dir1) == 1, "JIT init creates private tmpdir");
+    my str $dir1 = Strada::JIT::tmpdir();
+    ok($dir1 ne "/tmp" && core::is_dir($dir1) == 1, "JIT init creates private tmpdir");
 
     # 1. Multi-func in one eval()
     my scalar $jf = Strada::JIT::eval('func f1(int $x) int { return $x + 1; } func f2(int $x) int { return f1($x) * 2; } f2(20)');
@@ -160,11 +135,10 @@ func test_jit_module() str {
     Strada::JIT::reset();
     ok(core::is_dir($dir1) == 0, "JIT reset removes tmpdir");
 
-    my hash %before2 = snapshot_jit_dirs();
     my scalar $jpost = Strada::JIT::eval('6 * 7');
     ok(($jpost + 0) == 42, "JIT reusable after reset");
-    my str $dir2 = find_new_jit_dir(%before2);
-    ok($dir2 ne "" && core::is_dir($dir2) == 1, "JIT post-reset eval creates new tmpdir");
+    my str $dir2 = Strada::JIT::tmpdir();
+    ok($dir2 ne "/tmp" && $dir2 ne $dir1 && core::is_dir($dir2) == 1, "JIT post-reset eval creates new tmpdir");
     return $dir2;
 }
 

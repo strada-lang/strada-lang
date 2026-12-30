@@ -1,0 +1,30 @@
+# EXPECT: u 0 1 u 0 1 u 0 1 | u u | u 0 | u u u u u u | 0 1 u 0 u u | 1 u
+# wantarray() is undef when nobody reads the call's value (Perl); it was 0.
+package O;
+func new { return bless({}, "O"); }
+func m { main::note(wantarray()); return 1; }
+package Kid;
+extends O;
+func new { return bless({}, "Kid"); }
+func m($self) { SUPER::m($self); my $x = SUPER::m($self); return SUPER::m($self); }
+package main;
+my @o;
+func note($w) { push(@o, defined($w) ? $w : "u"); return 0; }
+func f { note(wantarray()); return 1; }
+func g { f(); return f(); }
+func h { return f(); }
+func l { note(wantarray); return (1, 2); }
+func e { note(core::wantarray()); return; }
+func main() int {
+    f(); my $x = f(); my @x = f();
+    my $o = O::new(); $o->m(); $x = $o->m(); @x = $o->m();
+    my $c = func { note(wantarray()); return 1; }; $c->(); $x = $c->(); @x = $c->();
+    push(@o, "|"); g();
+    push(@o, "|"); h(); $x = h();
+    push(@o, "|"); my $n = "m"; $o->$n(); if ($x) { f(); } f() if $x; $x and f(); $x ? f() : 1; foreach (1) { f(); }
+    push(@o, "|"); my $d = do { 1; f(); }; my @m = map { f(); } (1);
+    Kid::new()->m(); l();
+    push(@o, "|"); push(@x, l()); e();
+    say(join(" ", @o));
+    return 0;
+}

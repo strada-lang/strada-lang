@@ -596,6 +596,15 @@ static inline int64_t vm_d2i_sat(double d) {
 }
 
 static void *vm_sref_addr(VMScalarRef *sr);
+/* The address of a code reference: the function's code when it has no captured
+ * variables, so \&f == \&f (the runtime's strada_closure_addr). */
+static void *vm_closure_addr(VMClosure *c) {
+    VM *avm = g_active_vm;
+    if (c->capture_count == 0 && !c->has_bound_arg && !c->class_name && avm && avm->program
+        && c->func_idx >= 0 && (size_t)c->func_idx < avm->program->func_count && avm->program->funcs[c->func_idx].code)
+        return avm->program->funcs[c->func_idx].code;
+    return c;
+}
 static const char *vm_sref_kind(VMScalarRef *sr);
 static inline int64_t vm_to_int(VMValue v) {
     for (int depth = 0; depth < 16 && VM_IS_PTR(v); depth++) {
@@ -621,8 +630,8 @@ static inline int64_t vm_to_int(VMValue v) {
         case VM_OBJ_STRBUF: return VM_AS_STRBUF(v)->data ? vm_cstr_to_int(VM_AS_STRBUF(v)->data) : 0;
         /* a reference's numeric value is its address (as compiled code) */
         case VM_OBJ_ARRAY: return (int64_t)(intptr_t)VM_TO_PTR(v);
-        case VM_OBJ_HASH:
-        case VM_OBJ_CLOSURE: return (int64_t)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_HASH: return (int64_t)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_CLOSURE: return (int64_t)(intptr_t)vm_closure_addr(VM_AS_CLOSURE(v));
         case VM_OBJ_SREF: return (int64_t)(intptr_t)vm_sref_addr(VM_AS_SREF(v));
         case VM_OBJ_NATIVE_SV: return strada_to_int(((VMNativeSV*)VM_TO_PTR(v))->sv);
         default: break;
@@ -648,9 +657,10 @@ static inline double vm_to_num(VMValue v) {
         case VM_OBJ_STRBUF: return VM_AS_STRBUF(v)->data ? vm_perl_atof(VM_AS_STRBUF(v)->data) : 0.0;
         case VM_OBJ_ARRAY:
         case VM_OBJ_HASH:
-        case VM_OBJ_CLOSURE:
         case VM_OBJ_WEAKREF:
             return (double)(intptr_t)VM_TO_PTR(v);
+        case VM_OBJ_CLOSURE:
+            return (double)(intptr_t)vm_closure_addr(VM_AS_CLOSURE(v));
         case VM_OBJ_FILEHANDLE: {
             /* STDIN / STDOUT / STDERR are a new wrapper per mention over
              * one process stream: the stream is the identity, so that
@@ -784,7 +794,7 @@ static const char *vm_to_cstr(VMValue v, char *buf, size_t bufsz) {
         if (c->class_name) {
             snprintf(buf, bufsz, "%s=CODE(0x%lx)", c->class_name, (unsigned long)(uintptr_t)c);
         } else {
-            snprintf(buf, bufsz, "CODE(0x%lx)", (unsigned long)(uintptr_t)c);
+            snprintf(buf, bufsz, "CODE(0x%lx)", (unsigned long)(uintptr_t)vm_closure_addr(c));
         }
         return buf;
     }
@@ -12102,12 +12112,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             int kind = argc >= 2 ? (int)vm_to_int(args[1]) : 1;
             int ret_live = kind & 32;   /* VM_RET_LIVE (vm_compiler.c) */
             kind &= 31;
-            if (kind == 10) { SP_PUSH(VM_MAKE_INT(frame->call_context != 0)); break; }
+            if (kind == 10) { SP_PUSH(VM_MAKE_INT(frame->call_context != 0 && frame->call_context != 4)); break; }
             if (frame->call_context == 3) {   /* vm_foreign_call */
                 SP_PUSH(kind == 8 ? VM_UNDEF_VAL : vm_val_copy(rv));
                 break;
             }
-            int want_list = (frame->call_context != 0);
+            int want_list = (frame->call_context != 0 && frame->call_context != 4);
             int is_arr = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_ARRAY && vm_obj_class_name(rv) == NULL;
             int is_hash = VM_IS_PTR(rv) && VM_PTR_TYPE(rv) == VM_OBJ_HASH && vm_obj_class_name(rv) == NULL;
             if (kind == 8) {
@@ -15209,8 +15219,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         case BUILTIN_UTF8_UNICODE_TO_NATIVE: RT_CALL_1(strada_utf8_unicode_to_native); break;
 
         /* === Misc core === */
-        case BUILTIN_CORE_WANTARRAY: { SP_PUSH(VM_MAKE_INT(frame->call_context == 1 ? 1 : 0)); break; }
-        case BUILTIN_CORE_WANTSCALAR: { SP_PUSH(VM_MAKE_INT(frame->call_context == 0 ? 1 : 0)); break; }
+        case BUILTIN_CORE_WANTARRAY: { SP_PUSH(frame->call_context == 4 ? VM_UNDEF_VAL : VM_MAKE_INT(frame->call_context == 1 ? 1 : 0)); break; }
+        case BUILTIN_CORE_WANTSCALAR: { SP_PUSH(VM_MAKE_INT(frame->call_context == 0 || frame->call_context == 4 ? 1 : 0)); break; }
         case BUILTIN_CORE_WANTHASH: { SP_PUSH(VM_MAKE_INT(frame->call_context == 2 ? 1 : 0)); break; }
         case BUILTIN_CORE_SELECT_FDS: {
             if (argc >= 2) {
@@ -15508,26 +15518,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     src = kc;
                 }
                 VMHash *cp = vm_hash_new(src->size > 8 ? src->size : 16);
-                if (src->size > 0 && VM_IS_PTR(src->items[0]) && VM_PTR_TYPE(src->items[0]) == VM_OBJ_ARRAY) {
-                    for (int i = 0; i < src->size; i++) {
-                        if (VM_IS_PTR(src->items[i]) && VM_PTR_TYPE(src->items[i]) == VM_OBJ_ARRAY) {
-                            VMArray *pair = VM_AS_ARRAY(src->items[i]);
-                            if (pair->size >= 2) {
-                                char kbuf[256];
-                                size_t klen = 0;
-                                const char *k = vm_bytes_view(pair->items[0], kbuf, sizeof(kbuf), &klen);
-                                vm_hash_set_n(cp, k, klen, vm_val_copy(pair->items[1]));
-                            }
-                        }
-                    }
-                } else {
-                    /* (an odd list: the last key gets undef, as in Perl) */
-                    for (int i = 0; i < src->size; i += 2) {
-                        char kbuf[256];
-                        size_t klen = 0;
-                        const char *k = vm_bytes_view(src->items[i], kbuf, sizeof(kbuf), &klen);
-                        vm_hash_set_n(cp, k, klen, i + 1 < src->size ? vm_val_copy(src->items[i + 1]) : VM_UNDEF_VAL);
-                    }
+                /* (an odd list: the last key gets undef, as in Perl) */
+                for (int i = 0; i < src->size; i += 2) {
+                    char kbuf[256];
+                    size_t klen = 0;
+                    const char *k = vm_bytes_view(src->items[i], kbuf, sizeof(kbuf), &klen);
+                    vm_hash_set_n(cp, k, klen, i + 1 < src->size ? vm_val_copy(src->items[i + 1]) : VM_UNDEF_VAL);
                 }
                 SP_PUSH(VM_MAKE_PTR(cp));
             } else {

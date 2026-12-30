@@ -3084,7 +3084,7 @@ func gen_builtin_g2(scalar $cg, scalar $expr, str $name) int {
 
         # sys::wantarray - check if called in array context
         if ($name eq "sys::wantarray") {
-            emit($cg, "strada_new_int(strada_wantarray())");
+            emit($cg, "strada_wantarray_sv()");
             return 1;
         }
 
@@ -10435,7 +10435,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
             }
         }
         if ($is_dynamic_call == 1) {
-            emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
+            emit($cg, "int __prev_ctx = strada_call_context; strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
         }
         if ($cg->{"enable_stack_trace"} == 1) {
             my int $__cl_linesp = $expr->{"line"} + 0;
@@ -10472,7 +10472,7 @@ func gen_user_call_is_variadic_call(scalar $cg, scalar $expr, int $dyn_ctx, int 
     }
 
     if ($is_dynamic_call == 1) {
-        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
+        emit($cg, "int __prev_ctx = strada_call_context; strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
     }
     if ($cg->{"enable_stack_trace"} == 1) {
         my int $__cl_line = $expr->{"line"} + 0;
@@ -10618,7 +10618,7 @@ func gen_user_call_needs_temps(scalar $cg, scalar $expr, int $returns_void, int 
     }
     # Emit the function call, storing result if not void
     if ($is_dynamic_call == 1) {
-        emit($cg, "int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
+        emit($cg, "int __prev_ctx = strada_call_context; strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
     }
     # Stash call-site line for caller() — see comment above.
     if ($cg->{"enable_stack_trace"} == 1) {
@@ -10663,6 +10663,7 @@ func gen_user_call_needs_temps(scalar $cg, scalar $expr, int $returns_void, int 
 # context this function was called in.
 func dyn_ctx_c(scalar $cg, scalar $expr, int $dyn_ctx) str {
     if (($expr->{"uc_pass"} || $expr->{"ret_ctx"}) && ($cg->{"fn_gets_ctx"} + 0) == 1) { return "__prev_ctx"; }
+    if ($dyn_ctx == 0 && $expr->{"void_pos"}) { return "4"; }
     return "" . $dyn_ctx;
 }
 
@@ -10671,9 +10672,9 @@ func gen_user_call_needs_temps_else(scalar $cg, scalar $expr, int $returns_void,
     # No temps needed, simple call
     if ($is_dynamic_call == 1) {
         if ($returns_void == 0) {
-            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); StradaValue *__dyn_r = ");
+            emit($cg, "({ int __prev_ctx = strada_call_context; strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); StradaValue *__dyn_r = ");
         } else {
-            emit($cg, "({ int __prev_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
+            emit($cg, "({ int __prev_ctx = strada_call_context; strada_set_call_context(" . dyn_ctx_c($cg, $expr, $dyn_ctx) . "); ");
         }
     } elsif ($returns_void == 1) {
         emit($cg, "(");

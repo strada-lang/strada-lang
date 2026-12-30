@@ -1,0 +1,23 @@
+# EXPECT: 1 1 0 1 1 0 1 1 1 1 1 1 other
+# \&f is the same reference every time (Perl): equal as a number, as text and
+# as a hash key. Each \&f had an address of its own.
+package M;
+func h { return 1; }
+package main;
+func cb { return "cb"; }
+func other { return "other"; }
+func wd($x, $y = 3) { return $y; }
+func mk($n) { return func { return $n; }; }
+func plain() { return func { return 5; }; }
+func main() int {
+    my @o;
+    push(@o, \&cb == \&cb ? 1 : 0, "" . \&cb eq "" . \&cb ? 1 : 0, \&cb == \&other ? 1 : 0, \&M::h == \&M::h ? 1 : 0);
+    push(@o, core::refaddr(\&cb) == core::refaddr(\&cb) ? 1 : 0);
+    my @k = (mk(1), mk(1)); my @p = (plain(), plain());
+    push(@o, $k[0] == $k[1] ? 1 : 0, $p[0] == $p[1] ? 1 : 0, \&wd == \&wd ? 1 : 0);
+    my %s = (\&cb => 1); push(@o, $s{\&cb} // "u");
+    my $c = \&cb; push(@o, $c == \&cb ? 1 : 0, int($c) == int(\&cb) ? 1 : 0);
+    # take a handler out of a list
+    my @h = (\&cb, \&other); @h = grep { $_ != \&cb } @h; push(@o, scalar(@h), $h[0]->());
+    say(join(" ", @o)); return 0;
+}

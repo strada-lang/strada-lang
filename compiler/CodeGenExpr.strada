@@ -10183,6 +10183,12 @@ func gen_expression_grep(scalar $cg, scalar $expr) void {
 
 # Split out of gen_expression (keeps gcc's memory per function down).
 func gen_expression_anon_func(scalar $cg, scalar $expr) void {
+    my str $fr_key = "";
+    if ($expr->{"fr_key"}) { $fr_key = "" . $expr->{"fr_key"}; }
+    if ($fr_key ne "" && $cg->{"fr_funcs"}->{$fr_key}) {
+        emit($cg, "strada_closure_set_variadic(strada_closure_new((void*)&" . $cg->{"fr_funcs"}->{$fr_key} . ", 1, 0, NULL), 0)");
+        return;
+    }
     my int $id = $cg->{"anon_func_counter"};
     $cg->{"anon_func_counter"} = $id + 1;
     my str $func_name = "__anon_func_" . $id;
@@ -10615,6 +10621,7 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     if ($af_is_var == 1) { emit($cg, "strada_closure_set_variadic("); }
     # Emit closure creation with captures (using PerlaCell mode 0 / static global mode 1 / boxed local mode 2)
     if ($capture_count == 0) {
+        if ($fr_key ne "") { $cg->{"fr_funcs"}->{$fr_key} = $func_name; }
         emit($cg, "strada_closure_new((void*)&" . $func_name . ", " . $param_count . ", 0, NULL)");
     } else {
         my str $ptrs_str = "";
@@ -11116,10 +11123,11 @@ func gen_expression(scalar $cg, scalar $expr) void {
             if ($uc_c == 0 && $expr->{"list_pos"} && cg_ucall_kind($cg, $expr) == 0) { $uc_c = 1; }
             # a hash target: hash context (wanthash), as a function call gets
             if ($uc_want == 4) { $uc_c = 2; }
+            if ($uc_c == 0 && $expr->{"void_pos"}) { $uc_c = 4; }
             my str $uc_cs = "" . $uc_c;
             if ($expr->{"ret_ctx"} && ($cg->{"fn_gets_ctx"} + 0) == 1) { $uc_cs = "__ucc"; }
             $expr->{"uc_ctxset"} = 1;
-            emit($cg, "({ int __ucc = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0); strada_set_call_context(" . $uc_cs . "); StradaValue *__ucr = ");
+            emit($cg, "({ int __ucc = strada_call_context; strada_set_call_context(" . $uc_cs . "); StradaValue *__ucr = ");
             gen_expression($cg, $expr);
             emit($cg, "; strada_set_call_context(__ucc); __ucr; })");
             $expr->{"uc_ctxset"} = 0;

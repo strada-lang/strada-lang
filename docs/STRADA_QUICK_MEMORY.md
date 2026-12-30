@@ -484,7 +484,7 @@ Types: `defined`, `typeof`, `isa`
 
 ### Context
 
-`wantarray() → 1/0` | `wantscalar() → 1/0` | `wanthash() → 1/0`
+`wantarray() → 1/0/undef` | `wantscalar() → 1/0` | `wanthash() → 1/0`
 
 ---
 

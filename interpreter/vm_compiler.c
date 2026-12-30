@@ -3495,7 +3495,7 @@ static void compile_hash_init_expr_inner(CompCtx *ctx, StradaValue *node, Strada
             for (int ei = 0; ei < elem_count; ei++) {
                 StradaValue *elem = ast_deref(ast_arr_get(elems, ei));
                 int et = elem ? (int)ast_int(elem, "type") : 0;
-                if (et == NI_ANON_ARRAY) {
+                if (et == NI_ANON_ARRAY && ast_int(elem, "is_pair") == 1) {
                     StradaValue *pair_elems = ast_deref(ast_get(elem, "elements"));
                     int pair_count = (int)ast_int(elem, "element_count");
                     if (pair_count >= 2) {
@@ -6012,6 +6012,8 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         int lpk = vm_ucall_kind(ctx, node);
         if (lpk == 0 || lpk == 3) expr_call_ctx = 1;
     }
+    /* a statement whose value nobody reads (ctx_mark_void): wantarray is undef */
+    if (expr_call_ctx == 0 && node->type == STRADA_HASH && ast_int(node, "void_pos") == 1) expr_call_ctx = 4;
 
     switch (type) {
     case NI_INT_LITERAL: {
