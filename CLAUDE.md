@@ -6110,6 +6110,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   needed a DESTROY yet, so an object stored in it later is destroyed late.
 - `Test::is_deeply` takes an object with a `""` overload for its text next to
   plain text (Test::More). `P5::ft` no longer keeps a tested handle open.
+- VM: `core::system_argv` / `exec_argv` take an object with a `""` overload in
+  the argument array as its text (signature letter `l` in
+  `vm_ov_generic_sigs`). Test `system_argv_objects_as_text`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

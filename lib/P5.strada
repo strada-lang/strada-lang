@@ -583,15 +583,15 @@ func ft {
     }
     my $f = $P5::last_file;
     if (!defined($f)) { return ""; }
-    if ($op eq "e") { return -e $f; }
-    if ($op eq "f") { return -f $f; }
-    if ($op eq "d") { return -d $f; }
-    if ($op eq "l") { return -l $f; }
-    if ($op eq "r") { return -r $f; }
-    if ($op eq "w") { return -w $f; }
-    if ($op eq "x") { return -x $f; }
+    if ($op eq "e") { return -e $f || undef; }
+    if ($op eq "f") { return -f $f || (-e $f ? "" : undef); }
+    if ($op eq "d") { return -d $f || (-e $f ? "" : undef); }
+    if ($op eq "l") { return -l $f || (-e $f ? "" : undef); }
+    if ($op eq "r") { return -r $f || (-e $f ? "" : undef); }
+    if ($op eq "w") { return -w $f || (-e $f ? "" : undef); }
+    if ($op eq "x") { return -x $f || (-e $f ? "" : undef); }
     if ($op eq "s") { return -s $f || (-e $f ? "" : undef); }
-    if ($op eq "z") { return -z $f; }
+    if ($op eq "z") { return -z $f || (-e $f ? "" : undef); }
     if ($op eq "M" || $op eq "A" || $op eq "C") { return P5::file_age($op, $f); }
     return P5::file_test($op, $f);
 }

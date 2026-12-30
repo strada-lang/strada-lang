@@ -1,0 +1,17 @@
+# EXPECT: 0 0 0 7 keep
+# An object with a "" overload among the arguments of core::system_argv is its
+# text; the VM passed "O=ARRAY(0x...)".
+package O;
+use overload '""' => "text", "fallback" => 1;
+func new($c, $s) { return bless([$s], $c); }
+func text($o) { if ($o->[0] eq "bad") { throw "no text"; } return $o->[0]; }
+package main;
+func main() int {
+    my $e = O->new("a b"); my @a = ("test", $e, "=", "a b"); my @o;
+    push(@o, core::system_argv("test", \@a), core::system_argv("test", ["test", "a b", "=", $e]));
+    push(@o, core::system_argv(O->new("sh"), ["sh", "-c", 'test "$1" = 12 -a "$2" = "a b"', "x", 12, $e]));
+    try { core::system_argv("true", ["true", $e, O->new("bad")]); push(@o, "?"); } catch ($x) { push(@o, length($x)); }
+    push(@o, ref($a[1]) eq "O" ? "keep" : "changed");
+    say(join(" ", @o));
+    return 0;
+}

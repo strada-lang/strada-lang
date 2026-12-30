@@ -1,4 +1,4 @@
-# EXPECT: 0 1 1 u e|gone|e u|1 1|11
+# EXPECT: e 1 1 u e|gone|e u|1 1|11
 # P5::ft kept the last handle it tested open (Perl's `-s _`), gave 0 for the
 # size of a missing file, and tested a handle by its text; an empty file read
 # whole was undef when an earlier handle had the same address.

@@ -10226,7 +10226,7 @@ static const VMOvSig vm_ov_generic_sigs[] = {   /* sorted; without sys:: / math:
         {"chmod", "sn"}, {"chown", "snn"}, {"chroot", "s"}, {"close_fd", "n"}, {"copysign", "nn"},
         {"cos", "n"}, {"cosh", "n"}, {"crc32", "s"}, {"ctime", "n"}, {"difftime", "nn"},
         {"dir_exists", "s"}, {"dirname", "s"}, {"dl_call_int", "s-"}, {"dl_open", "s"},
-        {"dup", "n"}, {"dup2", "nn"}, {"exec", "s"}, {"exit_status", "n"}, {"exp", "n"},
+        {"dup", "n"}, {"dup2", "nn"}, {"exec", "s"}, {"exec_argv", "sl"}, {"exit_status", "n"}, {"exp", "n"},
         {"fabs", "n"}, {"fchmod", "nn"}, {"fchown", "nnn"}, {"fdatasync", "n"},
         {"fdopen_read", "n"}, {"fdopen_write", "n"}, {"fgets", "-n"}, {"file_ext", "s"},
         {"file_is_binary", "s"}, {"file_is_text", "s"}, {"file_mtime", "s"}, {"file_mtime_ns", "s"},
@@ -10259,7 +10259,7 @@ static const VMOvSig vm_ov_generic_sigs[] = {   /* sorted; without sys:: / math:
         {"sleep", "n"}, {"slurp_fd", "n"}, {"socket_try_connect", "sn"}, {"socket_try_recv", "-n"},
         {"socket_try_send", "-s"}, {"sqrt", "n"}, {"srand", "n"}, {"srandom", "n"}, {"stat", "s"},
         {"statvfs", "s"}, {"strerror", "n"}, {"strftime", "sn"}, {"strtod", "s"}, {"strtol", "sn"},
-        {"symlink", "ss"}, {"system", "s"}, {"tan", "n"}, {"tanh", "n"}, {"tls_delete", "s"},
+        {"symlink", "ss"}, {"system", "s"}, {"system_argv", "sl"}, {"tan", "n"}, {"tanh", "n"}, {"tls_delete", "s"},
         {"tls_exists", "s"}, {"tls_get", "s"}, {"tls_set", "s-"}, {"trunc", "n"},
         {"truncate", "sn"}, {"ttyname", "n"}, {"uc_sv", "s"}, {"ucfirst_sv", "s"}, {"umask", "n"},
         {"unix_client", "s"}, {"unix_server", "sn"}, {"unlink", "s"}, {"unsetenv", "s"},
@@ -10394,6 +10394,14 @@ static char vm_pack_arg_kind(const char *f, int idx) {
     return 's';
 }
 
+/* V as something a list of strings can hold: a number or a string of its own */
+static VMValue vm_ov_plain(VMValue v) {
+    if (!VM_IS_PTR(v)) return v;
+    if (VM_PTR_TYPE(v) == VM_OBJ_STR || VM_PTR_TYPE(v) == VM_OBJ_STRBUF) return vm_val_copy(v);
+    char b[256];
+    return vm_str(vm_to_cstr(v, b, sizeof(b)));
+}
+
 /* Convert the overloaded objects among a builtin's arguments (see
  * vm_builtin_ov_sig). 1: an exception is pending. */
 static __attribute__((noinline)) int vm_builtin_ov_args(VM *vm, const char *sig, VMValue *args, int argc) {
@@ -10403,6 +10411,29 @@ static __attribute__((noinline)) int vm_builtin_ov_args(VM *vm, const char *sig,
         char c = *k;
         if (k[1]) k++;
         if (sig[0] == 'p') c = i == 0 ? 's' : 0;
+        if (c == 'l') {
+            /* an array of strings (a command's arguments): a copy with the
+             * objects in it as text */
+            if (!VM_IS_PTR(args[i]) || VM_PTR_TYPE(args[i]) != VM_OBJ_ARRAY) continue;
+            VMArray *src = VM_AS_ARRAY(args[i]), *cp = NULL;
+            for (int e = 0; e < src->size; e++) {
+                VMValue v = vm_array_get(src, e);
+                if (vm_has_stringify(vm->program, v)) {
+                    v = vm_stringify_ov(vm, v);
+                    if (vm->has_pending_exc) return 1;
+                    if (!cp) {
+                        cp = vm_array_new(src->size);
+                        for (int q = 0; q < e; q++) {
+                            VMValue w = vm_array_get(src, q);
+                            vm_array_push_nd(cp, vm_ov_plain(w));
+                        }
+                    }
+                }
+                if (cp) vm_array_push_nd(cp, vm_ov_plain(v));
+            }
+            if (cp) args[i] = VM_MAKE_PTR(cp);
+            continue;
+        }
         if (c == '-' || vm_obj_class_name(args[i]) == NULL) continue;
         if (c == 0) c = vm_pack_arg_kind(vm_to_cstr(args[0], fbuf, sizeof(fbuf)), i - 1);
         VMValue nv = args[i];
@@ -10745,6 +10776,7 @@ static __attribute__((noinline)) int vm_exec_builtin(VM *vm, uint16_t bid, uint8
             const char *ovs = vm_builtin_ov_sig(bid);
             int ovany = 0;
             if (ovs) for (int i = 0; i < argc; i++) if (vm_obj_class_name(args[i]) != NULL) { ovany = 1; break; }
+            if (ovs && ovs[0] == 's' && ovs[1] == 'l') ovany = 1;
             if (ovany) {
                 VMValue ar = VM_UNDEF_VAL;
                 int is_abs = ovs[0] == 'a' && argc == 1;
