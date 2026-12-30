@@ -63,6 +63,12 @@ func die {
     die($t);
 }
 
+# $f->(local $_ = $x)
+func call_topic($f, $x) {
+    local $_ = $x;
+    return $f->($x);
+}
+
 func warn {
     my $c = core::caller(0);
     my $t = P5::at_line(scalar(@_) && join("", @_) ne "" ? join("", @_) : "Warning: something's wrong", $c);
@@ -383,11 +389,11 @@ func u8mark($fh, $on) {
         # layers: 1 without any, 2 ("perlio") and up
         my $k = "" . (0 + $fh);
         if ($on eq ":pop") { my $n = scalar(@{[P5::layers($fh)]}); $P5::layer_count{$k} = $n > 1 ? $n - 1 : 1; $on = 0; }
-        else { delete $P5::layer_count{$k}; }
+        else { delete($P5::layer_count{$k}); }
         $on = $on =~ /utf-?8/i ? 1 : 0;
     }
     $P5::u8fh{"" . (0 + $fh)} = $on;
-    delete $P5::empty_read{"" . (0 + $fh)};      # (of an earlier handle at the same address)
+    delete($P5::empty_read{"" . (0 + $fh)});      # (of an earlier handle at the same address)
     return 1;
 }
 

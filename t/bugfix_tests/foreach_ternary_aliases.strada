@@ -1,0 +1,31 @@
+# EXPECT: b1 b2 a4|b1 b2 b4|a5! a3|b4? a3?|A1 A2 A5!|0|c1 c2|c1g c2|d1g d2|1 o|b7|b7+b4?+|b8+|1|0|scalar|list|xb|yb zb|a3G|r+b1|a312|A+BB
+# for (C ? @a : $x): the loop works on the elements of the branch taken, as in
+# Perl (only two arrays did); `defined wantarray` without parentheses.
+our $seen;
+func ctx { return defined wantarray ? (wantarray ? "list" : "scalar") : "void"; }
+func v { $seen = !defined wantarray ? 1 : 0; return; }
+func t { for (@_ ? @_ : $_) { s/a/b/ } return join(" ", @_) if @_; return $_; }
+func g { $_ .= "G"; }
+func f1 { for ($_) { s/a/b/; return "r"; } }
+func a1 { my $r = "A"; return defined wantarray ? $r : $_ = $r; }
+func b1 { my $r; ($r ? $r : $_) .= "B"; return; }
+func main() int {
+    my @a = ("a1", "a2"); my @b = ("a3"); my $x = "a4"; my %h = (k => "a5"); my @o; my $r = [@a];
+    for (@a ? @a : $x) { s/a/b/; } push(@o, join(" ", @a, $x));
+    for (0 ? @a : $x) { s/a/b/; } push(@o, join(" ", @a, $x));
+    for my $e ($x eq "b4" ? $h{k} : @b) { $e .= "!"; } push(@o, join(" ", $h{k}, @b));
+    for my $e (0 ? @a : 1 ? ($x, @b) : ()) { $e .= "?"; } push(@o, join(" ", $x, @b));
+    for my $e ((1 ? @{$r} : $x), $h{k}) { $e = uc($e); } push(@o, join(" ", @{$r}, $h{k}));
+    my $n = 0; for my $e (0 ? @a : ()) { $n++; } push(@o, $n);
+    s/b/c/ for (1 ? @a : $x); push(@o, join(" ", @a));
+    $_ .= "g" foreach grep { /1/ } (1 ? @a : $x); push(@o, join(" ", @a));
+    map { s/c/d/ } (1 ? @a : $x); push(@o, join(" ", @a));
+    { my $c = 0; for my $e ($c++ ? $x : @b) { $e = "o"; } push(@o, join(" ", $c, @b)); }
+    $_ = "a7"; for ($_) { s/a/b/; } push(@o, $_); for ($_, $x) { $_ .= "+"; } push(@o, $_ . $x); for (0 ? @a : $_) { s/7/8/; } push(@o, $_);
+    v(); push(@o, $seen); my $s = v(); push(@o, $seen); $s = ctx(); push(@o, $s, ctx()); $_ = "xa"; push(@o, t(), t("ya", "za"));
+    $_ = "a3"; for ($_) { g(); } push(@o, $_); $_ = "a1"; my $f = f1(); push(@o, $f . "+" . $_);
+    $_ = "a3"; OUT: for my $i (1, 2) { for ($_) { $_ .= $i; next OUT; } } push(@o, $_);
+    my @l = ("v", "B"); a1() for (@l[0..0]); b1() for (@l[1..1]); push(@o, join("+", @l));
+    say(join("|", @o));
+    return 0;
+}

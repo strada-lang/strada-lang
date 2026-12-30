@@ -1139,6 +1139,11 @@ func al_list_kind(scalar $l) int {
         return 2;
     }
     if ($t == NODE_HASH_SLICE()) { return 2; }
+    # C ? @a : $x: the elements of the branch that is taken
+    if ($t == NODE_TERNARY()) {
+        if (al_list_kind($l->{"true_expr"}) > 0 || al_list_kind($l->{"false_expr"}) > 0) { return 2; }
+        return 0;
+    }
     # grep and reverse hand out the elements of their list
     if ($t == NODE_GREP()) { if (al_list_kind($l->{"array"}) > 0) { return 2; } return 0; }
     if ($t == NODE_CALL() && "" . $l->{"name"} eq "reverse") {
@@ -1195,6 +1200,19 @@ func al_ref_items(scalar $l, scalar $out) void {
     if ($t == NODE_SUBSCRIPT() || $t == NODE_HASH_ACCESS() || $t == NODE_DEREF_ARRAY() || $t == NODE_DEREF_HASH()
         || (($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) && $sg eq "$")) {
         ast_add_array_elem($out, ast_new_ref($l, "$"));
+        return;
+    }
+    if ($l->{"is_empty_list"}) { return; }
+    if ($t == NODE_TERNARY() && al_list_kind($l) == 2) {
+        my scalar $tt = ast_new_anon_array();
+        $tt->{"is_list"} = 1;
+        al_ref_items($l->{"true_expr"}, $tt);
+        my scalar $tf = ast_new_anon_array();
+        $tf->{"is_list"} = 1;
+        al_ref_items($l->{"false_expr"}, $tf);
+        my scalar $tn = ast_new_ternary(ast_new_int_literal(1), $tt, $tf);
+        $tn->{"condition"} = $l->{"condition"};
+        ast_add_array_elem($out, $tn);
         return;
     }
     my scalar $blk = ast_new_block();
@@ -1412,6 +1430,30 @@ func al_plain_sync(scalar $list, scalar $body, str $name) int {
     return al_sync($body, $name, "");
 }
 
+# is this list `$_` alone?
+func al_is_topic(scalar $l) int {
+    if (reftype($l) ne "HASH") { return 0; }
+    if (($l->{"type"} + 0) == NODE_ANON_ARRAY() && $l->{"is_list"} && ($l->{"element_count"} + 0) == 1) { return al_is_topic($l->{"elements"}->[0]); }
+    if (($l->{"type"} + 0) == NODE_VARIABLE() && "" . $l->{"sigil"} eq "$" && "" . $l->{"name"} eq "_") { return 1; }
+    return 0;
+}
+
+# writes $__tv for the items of $l that are `$_`; how many there are
+func al_topic_items(scalar $l) int {
+    if (reftype($l) ne "HASH") { return 0; }
+    if (al_is_topic($l) == 1 && ($l->{"type"} + 0) == NODE_VARIABLE()) { $l->{"name"} = "__tv"; return 1; }
+    my int $n = 0;
+    if (($l->{"type"} + 0) == NODE_TERNARY()) {
+        $n = al_topic_items($l->{"true_expr"});
+        return $n + al_topic_items($l->{"false_expr"});
+    }
+    if (($l->{"type"} + 0) == NODE_ANON_ARRAY() && $l->{"is_list"}) {
+        my int $i = 0;
+        while ($i < $l->{"element_count"} + 0) { $n = $n + al_topic_items($l->{"elements"}->[$i]); $i = $i + 1; }
+    }
+    return $n;
+}
+
 func al_foreach(scalar $decl, str $name, scalar $list, scalar $body, str $label, int $has_ref) scalar {
     my int $kind = al_list_kind($list);
     if ($kind < 2 && $has_ref == 0) { return 0; }   # ($has_ref -1: made in any case, tp_loop)
@@ -1419,6 +1461,15 @@ func al_foreach(scalar $decl, str $name, scalar $list, scalar $body, str $label,
     al_scan($body, $name, \%usev);
     if ($usev{"d"}) { return 0; }
     if ($has_ref >= 0 && !$usev{"r"} && (!$usev{"w"} || $kind < 2)) { return 0; }
+    # `$_` itself in the list of a loop over $_
+    my int $own = 0;
+    if ($name eq "_" && $has_ref >= 0) {
+        if (al_is_topic($list) == 1) {
+            # for ($_) { ... }: the body works on $_ where it is
+            return ast_new_foreach_stmt(ast_new_var_decl("__ow", TYPE_SCALAR(), "$"), "__ow", ast_new_int_literal(1), $body, $label);
+        }
+        $own = al_topic_items($list);
+    }
     my scalar $refs = ast_new_anon_array();
     $refs->{"is_list"} = 1;
     al_ref_items($list, $refs);
@@ -1451,7 +1502,12 @@ func al_foreach(scalar $decl, str $name, scalar $list, scalar $body, str $label,
     my scalar $loop = ast_new_foreach_stmt($rd, $fr, $refs, $nb, $label);
     if (!$outer) { return $loop; }
     ast_add_statement($outer, $loop);
-    return $outer;
+    if ($own == 0) { return $outer; }
+    my scalar $ob = ast_new_block();
+    al_my($ob, "__tv", "$", al_var("_"));
+    ast_add_statement($ob, $outer);
+    al_stmt($ob, ast_new_assign("=", al_var("_"), al_var("__tv")));
+    return $ob;
 }
 
 # map / grep whose block writes $_ (or takes \$_): the loop it stands for,
@@ -1497,6 +1553,16 @@ func al_map(scalar $block, scalar $list, int $is_grep, int $force) scalar {
 # home belongs to the binding of $_: `local $_` and an inner loop have one of
 # their own, and it goes back wherever the old $_ does.
 
+# (C ? $x : $_) = V writes through ${ C ? \$x : \$_ } (ast_place_ref)
+func tp_place_is_topic(scalar $r) int {
+    if (reftype($r) ne "HASH" || length("" . $r->{"pl_sigil"}) == 0) { return 0; }
+    if (($r->{"type"} + 0) == NODE_TERNARY()) {
+        if (tp_place_is_topic($r->{"true_expr"}) == 1) { return 1; }
+        return tp_place_is_topic($r->{"false_expr"});
+    }
+    return al_is_var($r->{"target"}, "_");
+}
+
 # 1 when $n itself changes $_
 func tp_is_write(scalar $n) int {
     my int $t = $n->{"type"} + 0;
@@ -1524,6 +1590,7 @@ func tp_is_write(scalar $n) int {
             $i = $i + 1;
         }
     }
+    if (reftype($tg) eq "HASH" && ($tg->{"type"} + 0) == NODE_DEREF_SCALAR() && tp_place_is_topic($tg->{"ref"}) == 1) { return 1; }
     return al_is_var($tg, "_");
 }
 
@@ -1679,6 +1746,12 @@ func tp_loops(scalar $n, int $wide) void {
         return;
     }
     if ($vn ne "_" || tp_calls($n->{"body"}) == 0) { return; }
+    if (al_is_topic($n->{"array"}) == 1) {      # for ($_): see al_foreach
+        my scalar $ow = ast_new_foreach_stmt(ast_new_var_decl("__ow", TYPE_SCALAR(), "$"), "__ow", ast_new_int_literal(1), $n->{"body"}, "" . $n->{"label"});
+        ast_set_line($ow, $n->{"line"} + 0);
+        tp_replace($n, $ow);
+        return;
+    }
     my int $kind = al_list_kind($n->{"array"});
     if ($kind == 1) { $n->{"tp_home"} = 1; return; }
     if ($kind != 2 || $wide == 0) { return; }
@@ -3307,42 +3380,71 @@ func ast_new_regex_match(str $op, scalar $target, str $pattern, str $flags) scal
     return $node;
 }
 
-# \x{HEX} above 0xFF in the replacement of s/// is written as the character
-# itself: PCRE2 rejects the escape for a byte subject, and the substitution
-# then did nothing.
+# Characters written by number in the replacement of s///: \x{HEX} (with "_"
+# or blanks), \o{OCTAL}, \N{U+HEX}, \cX and octal digits (\0, \012, \101).
+# PCRE2 takes \0 and \101 for groups there: the substitution did nothing, or
+# lost the text. They become \x{HEX}, which it knows, and the character
+# itself above 0xFF, which PCRE2 rejects for a byte subject. \1 to \9 alone
+# are groups, as in Perl.
 func ast_subst_wide_escapes(str $rep) str {
-    if (index($rep, "\\x{") < 0) { return $rep; }
+    if (index($rep, "\\") < 0) { return $rep; }
     my str $out = "";
     my int $n = bytes($rep);
     my int $i = 0;
     while ($i < $n) {
         my int $c = char_at($rep, $i);
-        if ($c == 92 && $i + 1 < $n) {
-            my int $v = 0;
-            my int $j = $i + 3;
-            if (substr_bytes($rep, $i + 1, 2) eq "x{") {
-                while ($j < $n && $v < 1114112) {
-                    my int $h = char_at($rep, $j);
-                    my int $d = 0 - 1;
-                    if ($h >= 48 && $h <= 57) { $d = $h - 48; }
-                    elsif ($h >= 97 && $h <= 102) { $d = $h - 87; }
-                    elsif ($h >= 65 && $h <= 70) { $d = $h - 55; }
-                    if ($d < 0) { last; }
-                    $v = $v * 16 + $d;
-                    $j = $j + 1;
-                }
-            }
-            if ($v > 255 && $v < 1114112 && $j < $n && char_at($rep, $j) == 125) {
-                $out = $out . chr($v);
-                $i = $j + 1;
-            } else {
-                $out = $out . substr_bytes($rep, $i, 2);
-                $i = $i + 2;
-            }
+        if ($c != 92 || $i + 1 >= $n) {
+            $out = $out . substr_bytes($rep, $i, 1);
+            $i = $i + 1;
             next;
         }
-        $out = $out . substr_bytes($rep, $i, 1);
-        $i = $i + 1;
+        my int $k = char_at($rep, $i + 1);
+        my int $j = $i + 2;           # where the digits start
+        my int $base = 0;
+        my int $braced = 1;
+        if ($k == 120 && $j < $n && char_at($rep, $j) == 123) { $base = 16; $j = $j + 1; }
+        elsif ($k == 111 && $j < $n && char_at($rep, $j) == 123) { $base = 8; $j = $j + 1; }
+        elsif ($k == 78 && $j + 3 < $n && substr_bytes($rep, $j, 3) eq "{U+") { $base = 16; $j = $j + 3; }
+        elsif ($k == 48) { $base = 8; $braced = 0; $j = $i + 1; }
+        elsif ($k >= 49 && $k <= 55 && $j < $n && char_at($rep, $j) >= 48 && char_at($rep, $j) <= 55) { $base = 8; $braced = 0; $j = $i + 1; }
+        my int $v = 0 - 1;
+        if ($base > 0) {
+            my int $first = $j;
+            $v = 0;
+            while ($j < $n && $v < 1114112) {
+                if ($braced == 0 && $j - $first >= 3) { last; }
+                my int $h = char_at($rep, $j);
+                my int $d = 0 - 1;
+                if ($h >= 48 && $h <= 57) { $d = $h - 48; }
+                elsif ($h >= 97 && $h <= 102) { $d = $h - 87; }
+                elsif ($h >= 65 && $h <= 70) { $d = $h - 55; }
+                if ($braced == 1 && ($h == 95 || $h == 32)) { $j = $j + 1; next; }
+                if ($d < 0 || $d >= $base) { last; }
+                $v = $v * $base + $d;
+                $j = $j + 1;
+            }
+            if ($braced == 1) {
+                if ($j >= $n || char_at($rep, $j) != 125) { $v = 0 - 1; }
+                $j = $j + 1;
+            }
+        } elsif ($k == 99 && $j < $n) {
+            $v = char_at($rep, $j);
+            if ($v >= 97 && $v <= 122) { $v = $v - 32; }
+            if ($v < 63 || $v > 95 || $v == 92) { $v = 0 - 1; }
+            elsif ($v == 63) { $v = 127; }
+            else { $v = $v - 64; }
+            $j = $j + 1;
+        }
+        if ($v > 255 && $v < 1114112) {
+            $out = $out . chr($v);
+            $i = $j;
+        } elsif ($v >= 0 && $v < 256) {
+            $out = $out . "\\x{" . sprintf("%x", $v) . "}";
+            $i = $j;
+        } else {
+            $out = $out . substr_bytes($rep, $i, 2);
+            $i = $i + 2;
+        }
     }
     return $out;
 }

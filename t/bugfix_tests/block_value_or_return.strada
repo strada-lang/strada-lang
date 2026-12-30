@@ -1,0 +1,28 @@
+# EXPECT: n1,n2|none|1,2|none|n1,n3|n3|0,n2|n1:end|1,0|two,x|3|m1|ok7|a+b
+# The value of a map / grep / do block that ends in `X or return ...;` (also
+# `next`, `last`, `and`, `//`, ||) is X (Perl). The block gave nothing.
+our int $calls = 0;
+func n1($x) { $calls++; return $x ? "n" . $x : 0; }
+func f(...@l) { my @i = map { n1($_) or return "none"; } @l; return join(",", @i); }
+func h(...@l) { my @i = grep { $_ or return "none"; } @l; return join(",", @i); }
+func k(...@l) { my @i; foreach my $q (@l) { push(@i, do { n1($q) or next; }); } return join(",", @i); }
+func l(...@l) { my @i; foreach my $q (@l) { my $v = do { n1($q) || next; }; @i = ($v); } return join(",", @i); }
+func a($x) { my @i = map { n1($_) and $x and return "early"; } (0, 2); return join(",", @i); }
+func d(...@l) { my @i; foreach my $q (@l) { push(@i, do { $q // last; }); } return join(",", @i); }
+func u(...@l) { my @i = map { my $t = $_; $t =~ s/^2$/two/; $t || return "zero"; } @l; return join(",", @i); }
+func w($p) { my $v = do { my @z = (1, 2, 3); @z or return "empty"; }; return $v; }
+func o($x) { my $r = do { $x->{"m"} or return "no m"; }; return $r; }
+func main() int {
+    my @o;
+    push(@o, f(1, 2), f(1, 0), h(1, 2), h(1, 0), k(1, 0, 3), l(2, 3, 0));
+    my @i = map { n1($_) and $calls < 0 and return 1; } (0, 2);
+    push(@o, a(0) eq "0,0" ? join(",", 0, "n2") : "bad " . a(0));
+    push(@o, d("n1", undef, "x") . ":end", d(1, 0), u(2, "x"), w(0), o({ "m" => "m1" }));
+    $calls = 0;
+    f(1, 2, 3); f(4, 5, 6, 7);
+    push(@o, "ok" . $calls);
+    my %h = map { ($_ =~ /^(\w)/) or return 3; ($1 => 1); } ("a1", "b2");
+    push(@o, join("+", sort(keys(%h))));
+    say(join("|", @o));
+    return 0;
+}

@@ -2486,6 +2486,7 @@ func parse_hash_key_expr(scalar $parser, int $allow_comma) scalar {
 func parser_next_is_named_unary(scalar $parser) int {
     if (!parser_check($parser, "IDENT")) { return 0; }
     my scalar $nt = parser_current($parser);
+    if ("" . $nt->{"value"} eq "wantarray") { return 1; }      # defined wantarray
     if (parser_is_named_unary("" . $nt->{"value"}) == 0) { return 0; }
     if ($parser->{"pos"} + 1 >= $parser->{"token_count"}) { return 0; }
     # `lc uc ucfirst $s`: look past the operators
@@ -3397,6 +3398,39 @@ func block_tail_if(scalar $parser, scalar $blk, int $truth) void {
     if ($n == 0) { return; }
     my scalar $l = $blk->{"statements"}->[$n - 1];
     if ($l->{"type"} != NODE_IF_STMT()) { return; }
+    if (exists($l->{"ctl_op"})) {
+        # map { f($_) or return; } LIST: the value is f($_), read once:
+        #   my $__cv = f($_); if (!$__cv) { return; } $__cv;
+        my scalar $cv = $l->{"condition"};
+        if ("" . $l->{"ctl_op"} ne "&&") {
+            if (($cv->{"type"} + 0) != NODE_UNARY_OP()) { return; }
+            $cv = $cv->{"operand"};
+            if ("" . $l->{"ctl_op"} eq "//") {
+                if (($cv->{"type"} + 0) != NODE_CALL()) { return; }
+                $cv = $cv->{"args"}->[0];
+            }
+        }
+        my int $id = $parser->{"rl_serial"} + 0;
+        $parser->{"rl_serial"} = $id + 1;
+        my str $vn = "__cv" . $id;
+        my scalar $vd = ast_new_var_decl($vn, TYPE_SCALAR(), "$");
+        $vd->{"init"} = ast_scalar_ctx_value(ast_regex_value($cv));
+        ast_set_line($vd, $l->{"line"} + 0);
+        my scalar $vc = ast_new_variable($vn, "$");
+        if ("" . $l->{"ctl_op"} eq "//") {
+            my scalar $vdf = ast_new_call("defined");
+            ast_add_arg($vdf, $vc);
+            $vc = $vdf;
+        }
+        if ("" . $l->{"ctl_op"} ne "&&") { $vc = ast_new_unary_op("!", $vc); }
+        $l->{"condition"} = $vc;
+        $blk->{"statements"}->[$n - 1] = $vd;
+        ast_add_statement($blk, $l);
+        my scalar $ve = ast_new_expr_stmt(ast_new_variable($vn, "$"));
+        ast_set_line($ve, $l->{"line"} + 0);
+        ast_add_statement($blk, $ve);
+        return;
+    }
     if (tail_leaves($l) == 1) { return; }
     my scalar $bi = parser_bi($parser);
     $bi->{"lg"} = $bi->{"lg"} + 1;
@@ -5172,6 +5206,7 @@ func subst_repl_expr(scalar $parser, str $r, int $line) scalar {
             if ($n eq "U" || $n eq "L" || $n eq "Q") { $stop = 1; $nmode = $n; }
             elsif ($n eq "E") { $stop = 1; $nmode = ""; }
             elsif ($n eq "u" || $n eq "l") { $stop = 1; $nonce = $n; }
+            elsif ($n ge "1" && $n le "7" && $i < $len && substr($r, $i, 1) ge "0" && substr($r, $i, 1) le "7") { $lit = $lit . "\\" . $n; }
             elsif ($n ge "1" && $n le "9") { $stop = 1; $src = "$" . $n; }
             elsif (rx_word_len($n, 0) > 0 || $n eq "0" || $n eq "\\" || $n eq "$" || $n eq "\"") { $lit = $lit . "\\" . $n; }
             else { $lit = $lit . $n; }
@@ -5877,6 +5912,7 @@ func parse_ctl_tail(scalar $parser, scalar $cond, str $op, int $line) scalar {
     ast_add_statement($blk, $st);
     my scalar $ifst = ast_new_if_stmt($cond, $blk);
     ast_set_line($ifst, $line);
+    $ifst->{"ctl_op"} = $op;       # for block_tail_if
     return $ifst;
 }
 func parse_low_or(scalar $parser) scalar {

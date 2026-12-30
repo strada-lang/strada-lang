@@ -39,6 +39,31 @@ removes it, for one line and for `my @lines = <$fh>`.
 - `use P5;` has Perl's way: `P5::line($fh)` and `P5::lines($fh)` keep the line
   ends.
 
+### `$1` after a function call
+
+The captures (`$1`, `$&`, `captures()`) are those of the last successful match
+in the thread, wherever it ran. In Perl a function's matches are gone when it
+returns, and so are those of a block. Store what you need before you call
+something:
+
+```strada
+if ($line =~ /(\w+)=(\w+)/) {
+    my ($key, $value) = ($1, $2);     # clean() may match something itself
+    $h{clean($key)} = $value;
+}
+```
+
+### Leaving a `do { }` value in the middle of an expression
+
+`push(@a, do { f($x) or next; })` works, but in a compiled program the `next`
+(also `last` and `return`) leaks what the expression around the block already
+holds, a few bytes each time. In a long loop take the value first:
+
+```strada
+my $v = do { f($x) or next; };
+push(@a, $v);
+```
+
 ## Syntax Perl Has and Strada Does Not
 
 Not bugs, but a common source of parse errors when writing from Perl habit:
@@ -47,7 +72,5 @@ Not bugs, but a common source of parse errors when writing from Perl habit:
 - `__DATA__` / `__END__` sections and the `DATA` handle
 - postfix dereference (`$r->@*`, `$r->%*`); write `@{$r}`, `%{$r}`
 - `given`/`when`
-- `my` inside an expression other than an if/unless/elsif/while/until
-  condition (`foo(my $x = 1)`)
-- `num(...)` and `str(...)` as conversion functions
+- `str(...)` as a conversion function (`"" . $x`)
 - `"$name"` interpolation: Strada interpolates only `"${name}"`

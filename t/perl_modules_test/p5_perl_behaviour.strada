@@ -1,5 +1,6 @@
 # P5: what perl2strada's output calls. The expected text is Perl's.
 use P5;
+use Carp;
 use Scalar::Util;
 func show { my $t = join("|", map { defined($_) ? $_ : "undef" } @_); $t =~ s/\r/\\r/g; $t =~ s/\n/\\n/g; print($t . "\n"); }
 func main() int {
@@ -14,5 +15,6 @@ func main() int {
     my $s = "aXbXc"; while (P5::match_g(\$s, "X", 0, 0, 0)) { show(P5::pos(\$s)); } show(P5::pos(\$s));
     my $c = "x\r\n"; show(P5::chomp(\$c), $c); my $d = "abc"; show(P5::chop(\$d), $d);
     show(P5::sum(1, 2, 3), P5::first(func { return $_ > 1; }, 1, 2, 3)); show(1 == 1, P5::looks_like_number("1e3") ? 1 : 0, lc("ABC"));
+    { my $got = ""; local $P5::on_warn = func ($t) { $got .= "[" . substr($t, 0, 7) . "]"; }; Carp::carp("one"); Carp::cluck("two"); show($got); }
     return 0;
 }

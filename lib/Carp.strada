@@ -171,8 +171,15 @@ func confess(scalar ...@msg) void {
     die($m);
 }
 
+# A program converted from Perl keeps its $SIG{__WARN__} handler in
+# $P5::on_warn (lib/P5.strada): it gets the text in place of STDERR, as in Perl.
+private func show(str $text) void {
+    my scalar $h = core::global_get("P5::on_warn");
+    if ($h) { $h->($text); } else { print(STDERR, $text); }
+}
+
 func carp(scalar ...@msg) void {
-    print(STDERR, Carp::join_msg(\@msg) . Carp::where(1) . "\n");
+    Carp::show(Carp::join_msg(\@msg) . Carp::where(1) . "\n");
 }
 
 func cluck(scalar ...@msg) void {
@@ -184,5 +191,5 @@ func cluck(scalar ...@msg) void {
             $m = $m . "\n";
         }
     }
-    print(STDERR, $m);
+    Carp::show($m);
 }

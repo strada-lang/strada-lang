@@ -148,6 +148,7 @@ module.exports = grammar({
     package_statement: $ => seq(
       choice('package', 'extends', 'with'),
       field('name', $.package_name),
+      repeat(seq(',', field('name', $.package_name))),
       ';',
     ),
 
@@ -578,7 +579,7 @@ module.exports = grammar({
           field('right', $._expression),
         ))),
         // X or return / next / last / redo
-        ...[[PREC.LOW_OR, 'or'], [PREC.LOW_AND, 'and']].map(([p, op]) => prec.left(p, seq(
+        ...[[PREC.LOW_OR, 'or'], [PREC.LOW_AND, 'and'], [PREC.OR, choice('||', '//')], [PREC.AND, '&&']].map(([p, op]) => prec.left(p, seq(
           field('left', $._expression),
           field('operator', op),
           field('right', $.control_exit),
@@ -786,7 +787,7 @@ module.exports = grammar({
     ),
 
     // $name, and a package's variable named from outside: $Pkg::name
-    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\$[0-9]+|\$_|\$&|\$#\$?[A-Za-z_][A-Za-z0-9_]*/),
+    scalar_variable: $ => token(/\$[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|\$[0-9]+|\$_|\$&|\$!|\$#\$?[A-Za-z_][A-Za-z0-9_]*/),
     array_variable: $ => token(/@[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*|@_/),
     hash_variable: $ => token(/%[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*/),
 

@@ -16,4 +16,5 @@ undef
 c|ab
 6|2
 1|1|abc
+[one at ][two at ]
 --- stderr ---

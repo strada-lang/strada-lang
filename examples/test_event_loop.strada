@@ -71,8 +71,8 @@ func test_task_sleep_ordering() void {
 
 func test_task_echo_server() void {
     my scalar $loop = Async::Loop::new();
-    my int $port = 38947;
-    my scalar $listener = core::socket_server($port);
+    my scalar $listener = core::socket_server(0);   # a free port
+    my int $port = defined($listener) ? core::getsockname($listener)->{"port"} : 0;
     if (!defined($listener)) {
         Test::skip("could not bind test port", 4);
         return;
@@ -152,8 +152,8 @@ func test_task_isolation() void {
 func test_multi_accept() void {
     # Several accept-tasks may wait on ONE listener (per-fd subscriptions).
     my scalar $loop = Async::Loop::new();
-    my int $port = 38957;
-    my scalar $listener = core::socket_server($port);
+    my scalar $listener = core::socket_server(0);   # a free port
+    my int $port = defined($listener) ? core::getsockname($listener)->{"port"} : 0;
     if (!defined($listener)) {
         Test::skip("could not bind test port", 3);
         return;
@@ -187,8 +187,8 @@ func test_spawn_from_task_readline() void {
     # The docs example shape: an accept-task spawning per-connection
     # handler tasks, line-based protocol via Task::readline/connect.
     my scalar $loop = Async::Loop::new();
-    my int $port = 38958;
-    my scalar $listener = core::socket_server($port);
+    my scalar $listener = core::socket_server(0);   # a free port
+    my int $port = defined($listener) ? core::getsockname($listener)->{"port"} : 0;
     if (!defined($listener)) {
         Test::skip("could not bind test port", 3);
         return;
@@ -229,8 +229,8 @@ func test_spawn_from_task_readline() void {
 
 func test_io_timeouts() void {
     my scalar $loop = Async::Loop::new();
-    my int $port = 38959;
-    my scalar $listener = core::socket_server($port);
+    my scalar $listener = core::socket_server(0);   # a free port
+    my int $port = defined($listener) ? core::getsockname($listener)->{"port"} : 0;
     my scalar $r = { "recv" => "?", "accept" => "?", "took" => 0 };
     $loop->spawn(fn () {
         my scalar $c = Async::Task::connect("127.0.0.1", $port);
@@ -246,8 +246,8 @@ func test_io_timeouts() void {
     Test::ok($r->{"took"} >= 30 && $r->{"took"} < 2000, "recv timeout fired near deadline");
 
     my scalar $loop2 = Async::Loop::new();
-    my int $port2 = 38960;
-    my scalar $listener2 = core::socket_server($port2);
+    my scalar $listener2 = core::socket_server(0);   # a free port
+    my int $port2 = defined($listener2) ? core::getsockname($listener2)->{"port"} : 0;
     my scalar $r2 = { "v" => "?" };
     $loop2->spawn(fn () {
         my scalar $conn = Async::Task::accept($listener2, 40);  # nobody connects

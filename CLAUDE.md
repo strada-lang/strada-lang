@@ -6125,6 +6125,22 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   message; a wrong digit is an error now), `\o{101}`, `\cA` (both were text),
   `\400` to `\777`. One reader for all string forms: `lex_read_braced_code`,
   `lex_read_co_escape` (Lexer.strada). Test `string_number_escapes`.
+  In the replacement of `s///`, `\0` and `\012` cancelled the substitution and
+  `\101` deleted the text, without a message (PCRE2 takes them for groups):
+  `ast_subst_wide_escapes` writes every number form as `\x{HEX}`. Test
+  `subst_replacement_number_escapes`.
+- **A loop over `C ? @a : $x` or `$_` works on them (2026-12-30)**, as in Perl:
+  `for (C ? @a : $x) { s/a/b/ }` changed copies (only two arrays were aliased:
+  `al_list_kind`, `al_ref_items`), and `for ($_) { s/a/b/ }` nothing (the loop
+  saved and restored `$_` around it: `al_is_topic`, `al_topic_items`). A
+  `return` out of a loop over a list that holds `$_` beside other items loses
+  the change. `defined wantarray` parses. Test `foreach_ternary_aliases`.
+  `($c ? $x : $_) = V` in a called function reaches the caller's element
+  (`tp_place_is_topic`).
+- **`map { f($_) or return; } LIST` (2026-12-30)**: a map, grep or `do` block
+  that ends in `X or return / next / last` (also `||`, `//`, `and`) has the value
+  X, as in Perl; it gave nothing (`block_tail_if`, `ctl_op` on the `if` that
+  `parse_ctl_tail` makes). Test `block_value_or_return`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs
