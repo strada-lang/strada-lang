@@ -571,6 +571,7 @@ func ast_tern_scalar_branch(scalar $branch, int $with_hash) scalar {
     if ($tsb_t == NODE_MAP() || $tsb_t == NODE_GREP()) { $tsb_count = 1; }
     if ($tsb_t == NODE_CALL()) {
         my str $tsb_name = "" . $branch->{"name"};
+        if ($tsb_name eq "each") { return ast_each_key($branch); }
         if ($tsb_name eq "keys" || $tsb_name eq "values" || $tsb_name eq "split" || $tsb_name eq "sys::split") { $tsb_count = 1; }
     }
     if ($tsb_count == 1) {
@@ -713,6 +714,8 @@ func ast_scalar_ctx_value(scalar $val) scalar {
     if (!$scv) { return $scv; }
     my int $scv_t = $scv->{"type"};
     if ($scv_t == NODE_CALL() && $scv->{"del_slice"}) { return ast_count_operand($scv); }
+    # each(%h) as one value is the key
+    if ($scv_t == NODE_CALL() && "" . $scv->{"name"} eq "each") { return ast_each_key($scv); }
     # `$x // ()` / `$x || ()` as one value: the `()` side is undef
     if ($scv_t == NODE_BINARY_OP() && ($scv->{"op"} eq "//" || $scv->{"op"} eq "&&" || $scv->{"op"} eq "||")
         && $scv->{"right"} && $scv->{"right"}->{"is_empty_list"}) {
@@ -803,6 +806,7 @@ func ast_loop_cond(scalar $c) scalar {
         my str $lc_n = "" . $lc_v->{"name"};
         if ($lc_n eq "sys::readdir_next" || $lc_n eq "core::readdir_next") { $lc_ok = 1; }
     }
+    if ($lc_v->{"each_key"}) { $lc_ok = 1; }
     if ($lc_ok == 0) { return $c; }
     my scalar $lc_d = ast_new_call("defined");
     ast_add_arg($lc_d, $c);
@@ -2050,6 +2054,14 @@ func ast_one_value_in(scalar $n) void {
     $ov_l->{"expr"} = ast_num_operand(ast_scalar_ctx_value($ov_l->{"expr"}));
 }
 
+# each(%h) where one value is wanted: the key (each_key: a loop condition
+# that assigns it tests defined)
+func ast_each_key(scalar $n) scalar {
+    my scalar $ek = ast_list_pick($n, 0);
+    $ek->{"each_key"} = 1;
+    return $ek;
+}
+
 func ast_count_operand(scalar $n) scalar {
     if (!$n) { return $n; }
     $n = ast_push_value($n);
@@ -2061,6 +2073,7 @@ func ast_count_operand(scalar $n) scalar {
             # unpack where one value is wanted: the first (Perl)
             return ast_list_pick($n, 0);
         }
+        if ($co_nm eq "each") { return ast_each_key($n); }
         if ($n->{"del_slice"}) { return ast_list_pick($n, 0 - 1); }
         if ($co_nm ne "keys" && $co_nm ne "values" && $co_nm ne "split" && $co_nm ne "sys::split" && $co_nm ne "sort") { return $n; }
     } elsif ($co_t != NODE_MAP() && $co_t != NODE_GREP() && $co_t != NODE_SORT()) {
@@ -2607,6 +2620,8 @@ func ast_add_arg(scalar $call, scalar $arg) void {
             }
         }
     }
+    if ($arg && $arg->{"type"} == NODE_CALL() && "" . $arg->{"name"} eq "each"
+        && ("" . $call->{"name"} eq "scalar" || "" . $call->{"name"} eq "defined")) { $arg = ast_each_key($arg); }
     if ($arg && $arg->{"type"} == NODE_CALL() && $arg->{"del_slice"}) {
         if ("" . $call->{"name"} eq "scalar") { $arg = ast_count_operand($arg); } else { $arg = ast_list_item($arg); }
     }

@@ -840,7 +840,7 @@ for binary data.
 |---|---|
 | `keys(%h)` | List of keys. |
 | `values(%h)` | List of values. |
-| `each(%h)` | Iterator: [key, value] tuples. |
+| `each(%h)` | Iterator: the next (key, value), an empty list at the end. Where one value is wanted (`my $k = each(%h)`): the key, or undef. |
 | `exists($h{k})` | Key existence. |
 | `delete($h{k})` | Remove key; returns its value. |
 | `hash_new()` | New empty hash. |

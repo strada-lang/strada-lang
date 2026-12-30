@@ -65,7 +65,8 @@ func main() int {
     my scalar $eo = R11EachObj::new();
     my array @pairs = ();
     while (1) {
-        my scalar $p = each(%{$eo});
+        my array @kv = each(%{$eo});
+        my scalar $p = \@kv;
         if (size($p) == 0) {
             last;
         }

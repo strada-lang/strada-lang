@@ -1,0 +1,12 @@
+# EXPECT: 100ff|0 1 2|0 31|a 1 78|4 7a 0|41|1 1b|41|0|100 1ff|5c 30 5c 31|1 41 42 71|2 41 30 a|\cA\o{1}\x{4_1}
+# Numbers in string escapes, as in Perl: _ and blanks in \x{...}, \o{...}, \cX, \400.
+func v($s) { return join(" ", map { sprintf("%x", ord($_)) } split("", $s)); }
+func main() int {
+    my $x = "q"; my @o;
+    push(@o, v("\x{1_00FF}"), v("\0\1\2"), v("\0" . "1"), v("\012\01x"), v("\x4z\x"), v("\o{101}"), v("\cA\c["), v("\x{ 41 }"), v("\x{}"), v("\400\777"), v(qq(\\0\\1)));
+    push(@o, v(qq(\cA\x{4_1}\o{102}${x})), v(<<EOT), '\cA\o{1}' . q(\x{4_1}));
+\cB\x{4_1}\o{60}
+EOT
+    say(join("|", @o));
+    return 0;
+}

@@ -10173,7 +10173,7 @@ func arg_list_cap(scalar $cg, scalar $arg) int {
         }
         if ($lc_nm eq "split" || $lc_nm eq "keys" || $lc_nm eq "values" || $lc_nm eq "reverse"
             || $lc_nm eq "sys::split" || $lc_nm eq "sys::keys" || $lc_nm eq "sys::values" || $lc_nm eq "sys::reverse"
-            || $lc_nm eq "splice" || $lc_nm eq "sort" || $lc_nm eq "nsort" || $lc_nm eq "captures" || $lc_nm eq "glob" || $lc_nm eq "sys::unpack") {
+            || $lc_nm eq "splice" || $lc_nm eq "each" || $lc_nm eq "sort" || $lc_nm eq "nsort" || $lc_nm eq "captures" || $lc_nm eq "glob" || $lc_nm eq "sys::unpack") {
             return 1;
         }
         my int $lc_rt = resolve_call_return_type($cg, $arg->{"name"});

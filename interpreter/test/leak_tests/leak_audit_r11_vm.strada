@@ -30,8 +30,8 @@ func main() int {
 
         my scalar $eo = R11EachLeakObj::new();
         while (1) {
-            my scalar $p = each(%{$eo});
-            if (size($p) == 0) { last; }
+            my array @p = each(%{$eo});
+            if (size(@p) == 0) { last; }
         }
         my int $mg = ("Hello hello" =~ m/hello/gi) ? 1 : 0;
         if ($mg != 1 || length($rep) != 3 || core::byte_length($rd) != 4 || core::byte_length($rd1) != 4 || length($sp) < 5 || length($uc) != 7) {

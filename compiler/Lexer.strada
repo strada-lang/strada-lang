@@ -2430,6 +2430,52 @@ func lex_read_n_escape(scalar $lexer) str {
     return chr($hv);
 }
 
+# The number in \x{...} (base 16) or \o{...} (base 8), at its "{". Perl's
+# rules: "_" between digits, blanks inside the braces, nothing is 0.
+func lex_read_braced_code(scalar $lexer, int $base) int {
+    lex_advance($lexer);  # consume '{'
+    my int $hv = 0;
+    my int $n = 0;
+    my int $blank = 0;
+    while (!lex_at_end($lexer)) {
+        my int $c = lex_current_code($lexer);
+        if ($c == '}') { last; }
+        my int $d = -1;
+        if ($c >= '0' && $c <= '9') { $d = $c - ord("0"); }
+        elsif ($c >= 'a' && $c <= 'f') { $d = $c - ord("a") + 10; }
+        elsif ($c >= 'A' && $c <= 'F') { $d = $c - ord("A") + 10; }
+        if ($c == ' ' || $c == 9) {
+            if ($n > 0) { $blank = 1; }
+        } elsif ($c == '_' && $n > 0 && $blank == 0) {
+            $d = 0;
+        } elsif ($d < 0 || $d >= $base || $blank == 1) {
+            lex_error($lexer, "a number in base " . $base . " is needed between the braces of this escape", $lexer->{"line"}, $lexer->{"column"});
+        } else {
+            $hv = $hv * $base + $d;
+            $n = $n + 1;
+            if ($hv > 2147483647) { lex_error($lexer, "the character number in this escape is too large", $lexer->{"line"}, $lexer->{"column"}); }
+        }
+        lex_advance($lexer);
+    }
+    if (!lex_at_end($lexer)) { lex_advance($lexer); }
+    return $hv;
+}
+
+# \cX (a control character) and \o{OCTAL}, at the letter after the backslash
+func lex_read_co_escape(scalar $lexer) str {
+    my int $k = lex_current_code($lexer);
+    lex_advance($lexer);
+    if ($k == 'o') { return chr(lex_read_braced_code($lexer, 8)); }
+    my int $c = lex_current_code($lexer);
+    if ($c >= 'a' && $c <= 'z') { $c = $c - 32; }
+    if (lex_at_end($lexer) || $c < 63 || $c > 95 || $c == 92) {
+        lex_error($lexer, "\\c in a string needs a letter or one of @ [ ] ^ _ ? behind it: \\cA", $lexer->{"line"}, $lexer->{"column"});
+    }
+    lex_advance($lexer);
+    if ($c == 63) { return chr(127); }
+    return chr($c - 64);
+}
+
 func lex_read_u_escape(scalar $lexer) str {
     lex_advance($lexer);  # consume 'u'
     my int $pk_code = lex_current_code($lexer);
@@ -2666,14 +2712,13 @@ func lex_dq_content(scalar $lexer, int $term_code, int $token_line) scalar {
             } elsif ($next_code == 'r') {
                 sb_append($sb, "\r");
             } elsif ($next_code >= '0' && $next_code <= '7') {
-                # 1-3 octal digits (\0 .. \377, clamped to <= 255)
+                # 1-3 octal digits (\0 .. \777)
                 my int $ov = 0;
                 my int $oi = 0;
                 while ($oi < 3 && !lex_at_end($lexer)) {
                     my int $oc = lex_current_code($lexer);
                     if ($oc < '0' || $oc > '7') { last; }
                     my int $nov = $ov * 8 + ($oc - ord("0"));
-                    if ($nov > 255) { last; }
                     $ov = $nov;
                     lex_advance($lexer);
                     $oi = $oi + 1;
@@ -2696,27 +2741,16 @@ func lex_dq_content(scalar $lexer, int $term_code, int $token_line) scalar {
             } elsif ($next_code == 'N') {
                 sb_append($sb, lex_read_n_escape($lexer));
                 next;
+            } elsif ($next_code == 'c' || ($next_code == 'o' && lex_peek_code($lexer, 1) == '{')) {
+                sb_append($sb, lex_read_co_escape($lexer));
+                next;
             } elsif ($next_code == 'x') {
                 # \xHH or \x{HEX} hex byte escape — Perl-compatible
                 lex_advance($lexer);  # consume the 'x'
                 my int $pk_code = lex_current_code($lexer);
                 if (!lex_at_end($lexer) && $pk_code == '{') {
                     # \x{HEX} — multi-digit hex codepoint
-                    lex_advance($lexer);  # consume '{'
-                    my int $hv = 0;
-                    while (!lex_at_end($lexer)) {
-                        my int $hcc = lex_current_code($lexer);
-                        if ($hcc == '}') { last; }
-                        my int $hd = -1;
-                        if ($hcc >= '0' && $hcc <= '9') { $hd = $hcc - ord("0"); }
-                        elsif ($hcc >= 'a' && $hcc <= 'f') { $hd = $hcc - ord("a") + 10; }
-                        elsif ($hcc >= 'A' && $hcc <= 'F') { $hd = $hcc - ord("A") + 10; }
-                        else { last; }
-                        $hv = $hv * 16 + $hd;
-                        lex_advance($lexer);
-                    }
-                    if (!lex_at_end($lexer) && lex_current_code($lexer) == '}') { lex_advance($lexer); }
-                    sb_append($sb, chr($hv));
+                    sb_append($sb, chr(lex_read_braced_code($lexer, 16)));
                     next;
                 } else {
                     # \xHH — up to 2 hex digits, single byte
@@ -2814,7 +2848,6 @@ func lex_read_string(scalar $lexer) str {
                     my int $oc = lex_current_code($lexer);
                     if ($oc < '0' || $oc > '7') { last; }
                     my int $nov = $ov * 8 + ($oc - ord("0"));
-                    if ($nov > 255) { last; }
                     $ov = $nov;
                     lex_advance($lexer);
                     $oi = $oi + 1;
@@ -2842,26 +2875,15 @@ func lex_read_string(scalar $lexer) str {
             } elsif ($nextch eq "N") {
                 $result = $result . lex_read_n_escape($lexer);
                 next;
+            } elsif ($nextch eq "c" || ($nextch eq "o" && lex_peek_code($lexer, 1) == '{')) {
+                $result = $result . lex_read_co_escape($lexer);
+                next;
             } elsif ($nextch eq "x") {
                 # \xHH or \x{HEX} hex byte escape — Perl-compatible
                 lex_advance($lexer);  # consume the 'x'
                 my str $pk = lex_current_char($lexer);
                 if ($pk eq "{") {
-                    lex_advance($lexer);  # consume '{'
-                    my int $hv = 0;
-                    while (!lex_at_end($lexer)) {
-                        my str $hc = lex_current_char($lexer);
-                        if ($hc eq "}") { last; }
-                        my int $hd = -1;
-                        if ($hc ge "0" && $hc le "9") { $hd = char_at($hc, 0) - ord("0"); }
-                        elsif ($hc ge "a" && $hc le "f") { $hd = char_at($hc, 0) - ord("a") + 10; }
-                        elsif ($hc ge "A" && $hc le "F") { $hd = char_at($hc, 0) - ord("A") + 10; }
-                        else { last; }
-                        $hv = $hv * 16 + $hd;
-                        lex_advance($lexer);
-                    }
-                    if (!lex_at_end($lexer) && lex_current_char($lexer) eq "}") { lex_advance($lexer); }
-                    $result = $result . chr($hv);
+                    $result = $result . chr(lex_read_braced_code($lexer, 16));
                     next;
                 } else {
                     # Up to 2 hex digits — single byte
@@ -3654,14 +3676,13 @@ func lex_read_q_string(scalar $lexer, int $token_line, int $is_qq) scalar {
                 } elsif ($esc eq "r") {
                     sb_append($sb, "\r");
                 } elsif ($esc ge "0" && $esc le "7") {
-                    # 1-3 octal digits (\0 .. \377, clamped to <= 255)
+                    # 1-3 octal digits (\0 .. \777)
                     my int $ov = 0;
                     my int $oi = 0;
                     while ($oi < 3 && !lex_at_end($lexer)) {
                         my int $oc = lex_current_code($lexer);
                         if ($oc < '0' || $oc > '7') { last; }
                         my int $nov = $ov * 8 + ($oc - ord("0"));
-                        if ($nov > 255) { last; }
                         $ov = $nov;
                         lex_advance($lexer);
                         $oi = $oi + 1;
@@ -3684,26 +3705,15 @@ func lex_read_q_string(scalar $lexer, int $token_line, int $is_qq) scalar {
                 } elsif ($esc eq "N") {
                     sb_append($sb, lex_read_n_escape($lexer));
                     $skip_adv = 1;
+                } elsif ($esc eq "c" || ($esc eq "o" && lex_peek_code($lexer, 1) == '{')) {
+                    sb_append($sb, lex_read_co_escape($lexer));
+                    $skip_adv = 1;
                 } elsif ($esc eq "x") {
                     # \xHH or \x{HEX} hex escape — Perl-compatible
                     lex_advance($lexer);  # consume 'x'
                     my int $pk_code = lex_current_code($lexer);
                     if ($pk_code == '{') {
-                        lex_advance($lexer);  # consume '{'
-                        my int $hv = 0;
-                        while (!lex_at_end($lexer)) {
-                            my int $hcc = lex_current_code($lexer);
-                            if ($hcc == '}') { last; }
-                            my int $hd = -1;
-                            if ($hcc >= '0' && $hcc <= '9') { $hd = $hcc - ord("0"); }
-                            elsif ($hcc >= 'a' && $hcc <= 'f') { $hd = $hcc - ord("a") + 10; }
-                            elsif ($hcc >= 'A' && $hcc <= 'F') { $hd = $hcc - ord("A") + 10; }
-                            else { last; }
-                            $hv = $hv * 16 + $hd;
-                            lex_advance($lexer);
-                        }
-                        if (lex_current_code($lexer) == '}') { lex_advance($lexer); }
-                        sb_append($sb, chr($hv));
+                        sb_append($sb, chr(lex_read_braced_code($lexer, 16)));
                     } else {
                         my int $hv = 0;
                         my int $hi = 0;

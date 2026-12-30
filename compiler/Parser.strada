@@ -7703,9 +7703,9 @@ func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
             return parser_return_rep($parser, $value, $ret_line);
         }
     }
-    # unpack: its values to a list, the first one to a scalar (11)
+    # unpack, each: the values to a list, the first one to a scalar (11)
     my scalar $mr_first = 0;
-    if ($value && $value->{"type"} == NODE_CALL() && ("" . $value->{"name"} eq "sys::unpack" || "" . $value->{"name"} eq "core::unpack")) {
+    if ($value && $value->{"type"} == NODE_CALL() && ("" . $value->{"name"} eq "sys::unpack" || "" . $value->{"name"} eq "core::unpack" || "" . $value->{"name"} eq "each")) {
         if (($parser->{"fn_ret_dyn"} + 0) == 1) {
             $mr_form = 11;
             $mr_first = ast_count_operand(ast_clone_node($value));

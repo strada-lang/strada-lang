@@ -1,0 +1,22 @@
+# EXPECT: 3 2 2 1-2 method|3 2 2 2-1 method|3 2 2 1-2 method|3 2 2 1-2 method|2 1 1 1 method|2 1 1 2 method|3 2 2 1-2 method
+# In a package with a method named like a builtin that gives a list, a call of
+# the builtin was one item of a list in the VM.
+package B;
+func new($c) { return bless({}, $c); }
+func split { return "method"; } func reverse { return "method"; } func each { return "method"; } func splice { return "method"; }
+func keys { return "method"; } func values { return "method"; } func sort { return "method"; }
+func h { my %h = (1 => 2); return \%h; }
+func n { return join(" ", @_); }
+func t() {
+    my $o = B->new(); my @o;
+    { my @l = (split(",", "1,2"), 9); my $a = [split(",", "1,2")]; my @p; push(@p, split(",", "1,2")); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", split(",", "1,2")), $o->split())); }
+    { my @l = (reverse(1, 2), 9); my $a = [reverse(1, 2)]; my @p; push(@p, reverse(1, 2)); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", reverse(1, 2)), $o->reverse())); }
+    { my @l = (each(%{h()}), 9); my $a = [each(%{h()})]; my @p; push(@p, each(%{h()})); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", each(%{h()})), $o->each())); }
+    { my @s = (1, 2); my @l = (splice(@s, 0, 2), 9); @s = (1, 2); my $a = [splice(@s, 0, 2)]; @s = (1, 2); my @p; push(@p, splice(@s, 0, 2)); @s = (1, 2); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", splice(@s, 0, 2)), $o->splice())); }
+    { my @l = (keys(%{h()}), 9); my $a = [keys(%{h()})]; my @p; push(@p, keys(%{h()})); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", keys(%{h()})), $o->keys())); }
+    { my @l = (values(%{h()}), 9); my $a = [values(%{h()})]; my @p; push(@p, values(%{h()})); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", values(%{h()})), $o->values())); }
+    { my @u = (2, 1); my @l = ((sort(@u)), 9); my $a = [sort(@u)]; my @p; push(@p, sort(@u)); push(@o, n(scalar(@l), scalar(@{$a}), scalar(@p), join("-", sort(@u)), $o->sort())); }
+    return join("|", @o);
+}
+package main;
+func main() int { say(B::t()); return 0; }

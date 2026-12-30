@@ -6328,7 +6328,7 @@ func tern_branch_is_list(scalar $cg, scalar $branch) int {
     if ($bt == NODE_CALL()) {
         my str $bnm = "" . $branch->{"name"};
         if ($bnm eq "reverse" && ($branch->{"scalar_ctx"} + 0) == 1) { return 0; }
-        if (index(" split keys values reverse splice sort nsort captures glob sys::unpack core::unpack ", " " . $bnm . " ") >= 0) { return 1; }
+        if (index(" split keys values reverse splice each sort nsort captures glob sys::unpack core::unpack ", " " . $bnm . " ") >= 0) { return 1; }
         my int $brt = resolve_call_return_type($cg, $bnm);
         if ($brt == TYPE_ARRAY() || $brt == TYPE_DYNAMIC()) { return 1; }
     }

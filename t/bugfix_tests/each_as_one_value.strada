@@ -1,0 +1,26 @@
+# EXPECT: a0 u b0 c0 d0 e0 f1 g1 h1 i2 j0 k0-z l3 m0 n1 o0 p0 q2 r0
+# each(%h) where one value is wanted is the key, undef at the end (Perl); it
+# was the count of the pair compiled and the pair itself in the VM. A while
+# condition that assigns it goes on at the key "0".
+func one($r) { return each(%{$r}); }
+func main() int {
+my @o; my %h = (0 => "z"); my %e; my $k;
+$k = each(%h); push(@o, "a" . $k); $k = each(%h); push(@o, defined($k) ? 1 : "u");
+my $m = each(%h); push(@o, "b" . $m); keys(%h);
+my %g; $g{"k"} = each(%h); push(@o, "c" . $g{"k"}); keys(%h);
+push(@o, "d" . scalar(each(%h))); keys(%h);
+push(@o, "e" . each(%h)); keys(%h);
+my $n = 0; while (my $x = each(%h)) { $n++; if ($n > 5) { last; } } push(@o, "f" . $n);
+$n = 0; while ($k = each(%h)) { $n++; if ($n > 5) { last; } } push(@o, "g" . $n);
+$n = 0; while (defined(my $y = each(%h))) { $n++; if ($n > 5) { last; } } push(@o, "h" . $n);
+$n = 0; while (my ($p, $q) = each(%h)) { $n += length($p . $q); if ($n > 5) { last; } } push(@o, "i" . $n);
+my $r = { a => { "0" => 5 } }; $k = each(%{$r->{"a"}}); push(@o, "j" . $k); keys(%{$r->{"a"}});
+my @l = each(%h); push(@o, "k" . join("-", @l)); keys(%h);
+@l = (each(%h), 9); push(@o, "l" . scalar(@l)); keys(%h);
+$k = defined(each(%e)) ? 1 : 0; push(@o, "m" . $k);
+push(@o, "n" . (each(%h) eq "0" ? 1 : 0)); keys(%h);
+$k = $n ? each(%h) : 5; push(@o, "o" . $k); keys(%h);
+push(@o, "p" . one(\%h)); keys(%h); my @w = one(\%h); push(@o, "q" . scalar(@w)); keys(%h);
+$k = (each(%h) // "none"); push(@o, "r" . $k); keys(%h);
+say(join(" ", @o));
+return 0; }

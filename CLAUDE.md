@@ -6113,6 +6113,18 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 - VM: `core::system_argv` / `exec_argv` take an object with a `""` overload in
   the argument array as its text (signature letter `l` in
   `vm_ov_generic_sigs`). Test `system_argv_objects_as_text`.
+- **`each(%h)` as one value is the key (2026-12-30)**, undef at the end, on both
+  backends (`ast_each_key`; it was a count compiled, the pair in the VM).
+  `while (my $k = each(%h))` tests `defined`. As an argument of a method or
+  closure it is the key and the value (it was one array reference). Test `each_as_one_value`.
+- VM: a builtin that gives a list (`split`, `reverse`, `each` ...) was one item
+  of a list in a package with a method of that name (`vm_ucall_kind` reads
+  `bi_bare`). Test `builtin_list_beside_own_method`.
+- **Escapes in strings (2026-12-30)**: `\x{1_00FF}` and `\x{ 41 }` as in Perl
+  (the text from the first odd character on was taken literally, without a
+  message; a wrong digit is an error now), `\o{101}`, `\cA` (both were text),
+  `\400` to `\777`. One reader for all string forms: `lex_read_braced_code`,
+  `lex_read_co_escape` (Lexer.strada). Test `string_number_escapes`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

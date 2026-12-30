@@ -4915,7 +4915,7 @@ static int vm_tern_branch_is_list(CompCtx *ctx, StradaValue *b) {
         if (strcmp(nm, "reverse") == 0 && (int)ast_int(b, "scalar_ctx") == 1) return 0;
         if (strcmp(nm, "split") == 0 || strcmp(nm, "keys") == 0 ||
             strcmp(nm, "values") == 0 || strcmp(nm, "reverse") == 0 ||
-            strcmp(nm, "splice") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0 ||
+            strcmp(nm, "splice") == 0 || strcmp(nm, "each") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0 ||
             strcmp(nm, "captures") == 0 || strcmp(nm, "glob") == 0 ||
             strcmp(nm, "sys::unpack") == 0 || strcmp(nm, "core::unpack") == 0) return 1;
         int fidx = resolve_vm_func_idx(ctx, nm);
@@ -4942,6 +4942,8 @@ static int vm_ucall_kind(CompCtx *ctx, StradaValue *n) {
     if (t == NI_CALL) {
         const char *nm = ast_str(n, "name");
         if (!nm || !ctx->prog) return 0;
+        /* the builtin, also in a package with a function of that name */
+        if (ast_int(n, "bi_bare") == 1) return 0;
         int fidx = resolve_vm_func_idx(ctx, nm);
         if (fidx < 0) return 0;
         int rt = ctx->prog->funcs[fidx].return_type;
@@ -5054,7 +5056,7 @@ static int vm_arg_list_cap(CompCtx *ctx, StradaValue *a) {
         const char *cn = nm;
         if (strncmp(nm, "core::", 6) == 0 || strncmp(nm, "sys::", 5) == 0) cn = strchr(nm, ':') + 2;
         if (strcmp(cn, "split") == 0 || strcmp(cn, "keys") == 0 || strcmp(cn, "values") == 0 || strcmp(cn, "reverse") == 0
-            || strcmp(nm, "splice") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0
+            || strcmp(nm, "splice") == 0 || strcmp(nm, "each") == 0 || strcmp(nm, "sort") == 0 || strcmp(nm, "nsort") == 0
             || strcmp(nm, "captures") == 0 || strcmp(nm, "glob") == 0 || (cn != nm && strcmp(cn, "unpack") == 0)) return 1;
         int uk = vm_ucall_kind(ctx, a);
         if (uk == 2) return 1;

@@ -1,0 +1,12 @@
+# EXPECT: f k-5|g k-5|m k-5|p k-5|c k-5|n k-5|s a-b|S 1-2|v 5|u 65-66
+# each(%h) as an argument of a method or closure was one array reference.
+package O; func new($c) { return bless({}, $c); } func m { shift; return join("-", @_); } func p($s, ...@r) { return join("-", @r); }
+package main;
+func f { return join("-", @_); }
+func g(...@r) { return join("-", @r); }
+func main() int {
+    my %h = (k => 5); my $o = O->new(); my $c = func { return join("-", @_); }; my $n = "m"; my @o;
+    push(@o, "f " . f(each(%h))); keys(%h); push(@o, "g " . g(each(%h))); keys(%h); push(@o, "m " . $o->m(each(%h))); keys(%h); push(@o, "p " . $o->p(each(%h))); keys(%h);
+    push(@o, "c " . $c->(each(%h))); keys(%h); push(@o, "n " . $o->$n(each(%h))); keys(%h); push(@o, "s " . $c->(split(",", "a,b"))); push(@o, "S " . $o->m(splice(@{[1, 2, 3]}, 0, 2)));
+    push(@o, "v " . $c->(values(%h))); push(@o, "u " . $c->(core::unpack("CC", "AB"))); say(join("|", @o)); return 0;
+}

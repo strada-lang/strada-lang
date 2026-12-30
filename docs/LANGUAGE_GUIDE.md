@@ -1846,6 +1846,14 @@ while (size(@pair) > 0) {
 # Prints each key-value pair (order may vary)
 ```
 
+Where one value is wanted, `each()` gives the key, and undef at the end:
+
+```strada
+while (my $name = each(%colors)) {     # also goes on at the key "0"
+    say($name);
+}
+```
+
 ### Tied Hashes
 
 Use `tie` to bind a hash to a class that implements the TIEHASH interface. This allows you to intercept all hash operations (read, write, delete, iteration) with custom behavior:
@@ -2103,6 +2111,9 @@ my str $escaped = "Line1\nLine2";   # Escape sequences
 | `\\` | Backslash |
 | `\"` | Double quote |
 | `\'` | Single quote |
+| `\xE9`, `\x{263A}` | Character by its hexadecimal number (`_` may separate digits) |
+| `\o{101}`, `\101` | Character by its octal number |
+| `\cA` | Control character |
 
 ### String Operations
 

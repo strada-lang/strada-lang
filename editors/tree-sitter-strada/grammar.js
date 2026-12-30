@@ -866,7 +866,7 @@ module.exports = grammar({
       ),
     ),
 
-    escape_sequence: $ => token.immediate(/\\x\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{1,2}|\\[0-7]{1,3}|\\./),
+    escape_sequence: $ => token.immediate(/\\x\{[0-9a-fA-F_ ]*\}|\\o\{[0-7_ ]*\}|\\c[@-_a-z?]|\\x[0-9a-fA-F]{1,2}|\\[0-7]{1,3}|\\./),
 
     interpolation: $ => token.immediate(choice(
       /\$\{[A-Za-z_][A-Za-z0-9_]*\}/,
