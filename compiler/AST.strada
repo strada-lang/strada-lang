@@ -1264,6 +1264,35 @@ func al_ref_items(scalar $l, scalar $out) void {
     ast_add_array_elem($out, al_elem_refs($blk, $is_h));
 }
 
+# \ before a list (Perl): \@h{...} / \@a[...] and \(@a) are references to the
+# elements, \($x, @a, %h) is (\$x, \@a, \%h). $paren: the operand stands in
+# parentheses. 0 when it is one value.
+func ast_ref_list(scalar $l, int $paren) scalar {
+    if (reftype($l) ne "HASH") { return 0; }
+    my int $t = $l->{"type"} + 0;
+    my int $kind = 0;
+    if ($t == NODE_ARRAY_SLICE() || $t == NODE_HASH_SLICE()) { $kind = 1; }
+    if ($paren == 1 && ($t == NODE_VARIABLE() || $t == NODE_DEREF_SCALAR()) && "" . $l->{"sigil"} eq "@") { $kind = 1; }
+    if ($paren == 1 && $t == NODE_ANON_ARRAY() && $l->{"is_list"} && $l->{"element_count"} > 1) { $kind = 2; }
+    if ($kind == 0) { return 0; }
+    my scalar $out = ast_new_anon_array();
+    $out->{"is_list"} = 1;
+    if ($kind == 1) { al_ref_items($l, $out); return $out; }
+    my int $i = 0;
+    while ($i < $l->{"element_count"} + 0) {
+        my scalar $e = $l->{"elements"}->[$i];
+        my scalar $er = ast_ref_list($e, 0);
+        if ($er) { ast_add_array_elem($out, $er->{"elements"}->[0]); }
+        else {
+            my str $sg = "$";
+            if ($e->{"type"} == NODE_VARIABLE()) { $sg = "" . $e->{"sigil"}; }
+            ast_add_array_elem($out, ast_new_ref($e, $sg));
+        }
+        $i = $i + 1;
+    }
+    return $out;
+}
+
 # The foreach over references, or 0 when the ordinary loop is right.
 # $has_ref: the body may contain \$name.
 # Perl's loop variable IS the element. Here it is a variable of its own that

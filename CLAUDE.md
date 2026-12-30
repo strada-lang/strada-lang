@@ -6097,6 +6097,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   are used only when `anon_items_quiet` says that no later item has an effect.
   Test `nested_literal_reads_last`. Makefile: `make install` rebuilt `lib/DBI.o`
   as root (`configure-check` is phony: order-only now).
+- **`\` before a list is a list of references (2026-12-30)**, as in Perl:
+  `\@h{@k}`, `\@a[0, 1]` and `\(@a)` refer to the elements, `\($x, @a)` is
+  `(\$x, \@a)` (`ast_ref_list`, both backends; it was one reference to a copy).
+  `\(%h)` is still a reference to `%h`. Test `reference_to_a_list`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

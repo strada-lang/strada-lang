@@ -719,6 +719,8 @@ my scalar $obj = tied(%h);   # Get underlying tied object (or undef)
 my scalar $ref = \$var;       # Reference to scalar
 my scalar $aref = \@arr;      # Reference to array
 my scalar $href = \%hash;     # Reference to hash
+my @refs = \@hash{"a", "b"};   # References to elements (also \@arr[0, 1], \(@arr))
+my @both = \($x, @arr);        # (\$x, \@arr)
 
 # Dereference (read)
 my scalar $val = $$ref;       # Scalar

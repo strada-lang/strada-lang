@@ -3198,7 +3198,21 @@ func parse_primary_backslash(scalar $parser) scalar {
     }
     # \ applies to the whole postfix chain (Perl): \$h{a}{b} is
     # \($h{a}{b}), not (\$h{a})->{b}
+    my int $rf_paren = 0;
+    if (parser_check($parser, "LPAREN")) { $rf_paren = 1; }
     my scalar $target = parse_postfix($parser, parse_primary($parser));
+
+    my scalar $rf_list = ast_ref_list($target, $rf_paren);
+    if ($rf_list) {
+        $parser->{"ref_ct"} = $parser->{"ref_ct"} + 1;
+        my int $rfi = 0;
+        while ($target->{"type"} == NODE_ANON_ARRAY() && $rfi < $target->{"element_count"} + 0) {
+            my scalar $rfe = $target->{"elements"}->[$rfi];
+            if ($rfe->{"type"} == NODE_VARIABLE()) { $parser->{"cap_names"} = "" . $parser->{"cap_names"} . " " . $rfe->{"sigil"} . $rfe->{"name"} . " "; }
+            $rfi = $rfi + 1;
+        }
+        return $rf_list;
+    }
 
     # \(my $x = V), \($h{k} = V): a reference to what was assigned to, not to
     # a copy of the value

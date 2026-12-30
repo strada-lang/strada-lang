@@ -1,0 +1,19 @@
+# EXPECT: 2 a,b 5|2 1 2 9|2 7|2 8|3 SCALAR ARRAY HASH|3 5|2|1 4|2 6
+# \ before a list gives a list of references (Perl): \@h{@k} and \@a[0, 1] to
+# the elements, \($x, @a, %h) one for each, \(@a) to the elements of @a. It
+# was one reference to a copy.
+func cnt { return scalar(@_); }
+func main() int {
+    my @o; my $r = {}; my @k = ("a", "b"); my @a = (1, 2, 3);
+    my @m = \@{$r}{"a", "b"}; ${$m[1]} = 5; push(@o, scalar(@m) . " " . join(",", sort(keys(%{$r}))) . " " . $r->{"b"});
+    my @n = \@a[0, 2]; ${$n[1]} = 9; push(@o, scalar(@n) . " " . join(" ", @a));
+    my $x = 1; my $y = 2; my @l = \($x, $y); ${$l[1]} = 7; push(@o, scalar(@l) . " " . $y);
+    my @p = \(my $s, my $t); ${$p[1]} = 8; push(@o, scalar(@p) . " " . $t);
+    my %h; my @q = \($x, @a, %h); push(@o, scalar(@q) . " " . join(" ", map { ref($_) } @q));
+    my @e = \(@a); ${$e[0]} = 5; push(@o, scalar(@e) . " " . $a[0]);
+    push(@o, cnt(\@h{@k}));
+    try { my @z = \@h{"q"}; ${$z[0]} = 4; push(@o, scalar(@z) . " " . $h{"q"}); } catch ($ex) { push(@o, "" . $ex); }
+    my $f = func { my @i = \($x, $y); ${$i[0]} = 6; return scalar(@i); }; push(@o, $f->() . " " . $x);
+    say(join("|", @o));
+    return 0;
+}
