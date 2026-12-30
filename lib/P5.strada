@@ -366,7 +366,7 @@ func try_tiny($f, $c = undef, $fin = undef) {
     return $want ? @r : $r[0];
 }
 
-func undefined { my $f = shift; if ($P5::subs_code{$f}) { return $P5::subs_code{$f}->(@_); } my $c = core::caller(0); die(P5::at_line("Undefined subroutine &" . $f . " called", $c)); }
+func undefined { my $f = shift; if ($f =~ /^Exporter::/) { return 1; } if ($P5::subs_code{$f}) { return $P5::subs_code{$f}->(@_); } my $c = core::caller(0); die(P5::at_line("Undefined subroutine &" . $f . " called", $c)); }
 
 # the functions of a package by name, for programs that make or look up
 # functions by name while they run
@@ -427,8 +427,17 @@ func glob_set($f, $v) {
 func isa_add { my $pk = shift; foreach my $p (@_) { if (!scalar(grep { $_ eq $p } @{$P5::subs_isa{$pk} // []})) { inherit($pk, $p); push(@{$P5::subs_isa{$pk}}, $p); } } return 1; }
 
 # \&{"PACKAGE::NAME"}
+# $:, and %^H (nothing reads what is stored there)
+our $format_break = " \n-";
+our %hint_hash;
+
+# $o->${\ NAME}(LIST)
+func meth($m, $o, ...@a) { return ref($m) eq "CODE" ? $m->($o, @a) : $o->$m(@a); }
+
 func code($f) {
     if (ref($f) ne "") { return $f; }
+    # what a module exports is settled when it is converted
+    if ($f =~ /^Exporter::(?:import|export_to_level|export_ok_tags|export_tags)$/) { return func { return 1; }; }
     if ($f !~ /::/) { $f = "main::" . $f; }
     if ($P5::subs_code{$f}) { return $P5::subs_code{$f}; }
     return func { if (!$P5::subs_code{$f}) { die("Undefined subroutine &" . $f . " called\n"); } return $P5::subs_code{$f}->(@_); };
@@ -1001,18 +1010,26 @@ func can($o, $m) {
     return func { my $x = shift; return $x->$m(@_); };
 }
 
+func frame_sub($i) {
+    # a frame's function as Perl names it: PACKAGE::NAME
+    my $p = $i->{"package"} // "main";
+    my $f = $i->{"function"} // "";
+    if ($f eq "<anon>") { return $p . "::__ANON__"; }
+    if ($f =~ /::/) { return $f; }
+    my $m = $p =~ s/::/_/gr;
+    if (index($f, $m . "_") == 0) { $f = substr($f, length($m) + 1); }
+    return $p . "::" . $f;
+}
+
 func caller_info($n) {
     # (calls that the P5 module passes on are not the program's)
     my $lv = 1;
     my $in = core::caller($lv);
-    while ($n > 0 && defined($in)) { $lv++; $in = core::caller($lv); if (defined($in) && ($in->{"function"} // "") !~ /^P5::(?:Dynamic|dyn_|call|eval)/) { $n--; } }
+    while ($n > 0 && defined($in)) { $lv++; $in = core::caller($lv); if (defined($in) && P5::frame_sub($in) !~ /^P5::(?:Dynamic|dyn_|call|eval)/) { $n--; } }
     my $at = core::caller($lv + 1);
-    while (defined($at) && ($at->{"function"} // "") =~ /^P5::Dynamic::/) { $lv++; $at = core::caller($lv + 1); }
+    while (defined($at) && P5::frame_sub($at) =~ /^P5::Dynamic::/) { $lv++; $at = core::caller($lv + 1); }
     if (!defined($at) || !defined($at->{"function"}) || $at->{"function"} eq "") { return (); }
-    my $f = $at->{"function"};
-    my $s = $in->{"function"};
-    my $p = $f =~ /^(.*)::\w+$/ ? $1 : "main";
-    return ($p, $at->{"file"}, $at->{"line"}, $s =~ /::/ ? $s : "main::" . $s);
+    return ($at->{"package"} // "main", $at->{"file"}, $at->{"line"}, P5::frame_sub($in));
 }
 
 func caller($n) { my @l = P5::caller_info($n); if (wantarray()) { return @l; } return $l[0]; }

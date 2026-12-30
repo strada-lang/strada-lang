@@ -4589,7 +4589,7 @@ See `docs/PERL_INTEGRATION.md` for comprehensive documentation on:
 
 | Function | Description |
 |----------|-------------|
-| `core::caller()` | Returns hash with `function`, `file`, `line` of calling frame |
+| `core::caller()` | Returns hash with `function`, `package`, `file`, `line` of calling frame |
 | `core::caller($level)` | Same, but $level frames up (0 = immediate caller) |
 | `core::stack_trace()` | Returns full call stack as string |
 

@@ -1115,6 +1115,7 @@ typedef struct {
     int *ln_line;
     int ln_count, ln_cap;
     char *src_file;         /* source file of the function (traces, caller()) */
+    char *frame_pkg;        /* package it is written in (caller()); NULL is main */
     void *jit_code;
     size_t jit_size;
     uint32_t *jit_offs;

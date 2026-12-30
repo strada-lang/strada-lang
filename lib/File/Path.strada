@@ -140,7 +140,10 @@ private func rm_one(str $path, int $is_root, scalar $opts, scalar $removed, scal
     my int $count = 0;
     my int $verbose = defined($opts) && $opts->{"verbose"} ? 1 : 0;
     if (core::is_symlink($path) == 0 && core::is_dir($path) == 1) {
-        foreach my $e (sort(core::readdir($path))) {
+        my array @names = core::readdir($path);
+        foreach my $e (sort(@names)) {
+            # never the directory itself, whatever the list holds
+            if (!defined($e) || $e eq "" || $e eq "." || $e eq "..") { next; }
             $count += File::Path::rm_one($path . "/" . $e, 0, $opts, $removed, $errs);
         }
         if ($is_root == 1 && defined($opts) && $opts->{"keep_root"}) {

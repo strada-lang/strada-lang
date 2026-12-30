@@ -1,0 +1,29 @@
+# EXPECT: 0 0 0 0 0 0 2 0 1 1 | 3 no
+# sort(), nsort() and reverse() made a list of one undef from the directory that
+# core::readdir could not read; File::Path::remove_tree went into it for ever
+use lib "lib";
+use File::Path;
+func main() int {
+    my $d = "/nonexistent-dir";
+    my $n = 0;
+    my @a = sort(core::readdir($d));
+    my @b = sort { $b cmp $a } core::readdir($d);
+    my @c = reverse(core::readdir($d));
+    my @e = nsort(core::readdir($d));
+    my @f = sort(core::readdir_full($d));
+    foreach my $x (sort(core::readdir($d))) { $n++; }
+    my @g = (0, core::readdir($d), 9);
+    my @h = core::readdir($d);
+    my $u;
+    my @i = sort($u);
+    my @j = reverse($u);
+    print(join(" ", scalar(@a), scalar(@b), scalar(@c), scalar(@e), scalar(@f), $n, scalar(@g), scalar(@h), scalar(@i), scalar(@j)), " | ");
+    # a directory without any permission (root may read it, and removes it too)
+    my $t = "/tmp/strada_unreadable_" . core::getpid();
+    core::mkdir($t, 0755);
+    core::mkdir($t . "/a", 0755);
+    core::mkdir($t . "/a/b", 0);
+    my $k = File::Path::remove_tree($t);
+    say($k, " ", -d $t ? "there" : "no");
+    return 0;
+}

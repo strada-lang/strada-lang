@@ -836,7 +836,9 @@ func ast_new_do_while_stmt(scalar $body, scalar $condition, str $label) scalar {
 func ast_new_for_stmt(scalar $init, scalar $cond, scalar $update, scalar $body, str $label) scalar {
     my scalar $node = ast_new_node(NODE_FOR_STMT());
     $node->{"init"} = $init;
-    $node->{"condition"} = ast_loop_cond($cond);
+    $cond = ast_loop_cond($cond);
+    if ($cond) { $cond = ast_count_cond(ast_regex_truth($cond)); }
+    $node->{"condition"} = $cond;
     $node->{"update"} = $update;
     $node->{"body"} = $body;
     $node->{"label"} = $label;
@@ -2846,9 +2848,22 @@ func ast_new_map(scalar $block, scalar $array_expr) scalar {
     return $node;
 }
 
+# A builtin that gives a list, and undef when it fails: that undef is no
+# list, not a list of one undef (sort(core::readdir($d)))
+func ast_list_or_failed(scalar $e) scalar {
+    if (length(reftype($e)) == 0 || ($e->{"type"} + 0) != NODE_CALL()) { return $e; }
+    if (index(" sys::readdir sys::readdir_full sys::gethostbyname_all core::readdir core::readdir_full core::gethostbyname_all ", " " . $e->{"name"} . " ") < 0) { return $e; }
+    my scalar $lf_b = ast_new_block();
+    al_my($lf_b, "__rl", "@", $e);
+    my scalar $lf_d = al_block_list($lf_b, "__rl");
+    $lf_d->{"line"} = $e->{"line"};
+    return $lf_d;
+}
+
 # Create sort expression: sort { $a <=> $b } @array
 func ast_new_sort(scalar $block, scalar $array_expr) scalar {
     $array_expr = ast_list_item(ast_regex_value($array_expr));
+    $array_expr = ast_list_or_failed($array_expr);
     if (ast_input_wrap($array_expr) == 1) {
         my scalar $sl = ast_new_anon_array();
         $sl->{"is_list"} = 1;

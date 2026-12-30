@@ -1,0 +1,29 @@
+# EXPECT: 1 2 3 | 3 2 1 | h | 1:2 2:1 3:0 | a b | 7 | 4 5 | 2 1 | 2 1 .
+# for (my @x = LIST; @x; ...) was a syntax error, and a bare array, hash, /re/
+# or keys() as the condition of a for loop was always true in the VM
+func main() int {
+    my @v = (1, 2, 3);
+    for (my @t = @v; @t;) { my $x = shift(@t); print($x, " "); }
+    print("| ");
+    for (my @t = @v; @t; shift(@t)) { print(scalar(@t), " "); }
+    print("| ");
+    for (my %h = (a => 1); %h; ) { print("h "); %h = (); }
+    print("| ");
+    my @t = @v;
+    for (; @t;) { my $x = shift(@t); print($x, ":", scalar(@t), " "); }
+    print("| ");
+    $_ = "ab";
+    for (; /^(\w)/;) { print($1, " "); s/^.//; }
+    print("| ");
+    for (my int @i = (7); @i; @i = ()) { print($i[0], " "); }
+    print("| ");
+    my $r = [4, 5];
+    for (; @{$r};) { print(shift(@{$r}), " "); }
+    print("| ");
+    my %k = (1 => 1, 2 => 1);
+    for (; keys(%k);) { print(scalar(keys(%k)), " "); delete($k{scalar(keys(%k))}); }
+    print("| ");
+    for (my hash %q = (1 => 1, 2 => 1); keys(%q); delete($q{scalar(keys(%q))})) { print(scalar(keys(%q)), " "); }
+    say(".");
+    return 0;
+}

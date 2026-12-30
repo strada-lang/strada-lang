@@ -5785,6 +5785,14 @@ func inline_ctor_missing_required(scalar $cg, str $c_pkg, scalar $args, int $arg
 # The source file to name in an error raised while generating code: the file
 # of the function being generated (a module's, when the function came from a
 # `use`d module), else the file being compiled.
+# The name of a frame as C text. The package stands behind the name's NUL, after
+# a \2 (strada_frame_package in the runtime): nothing is done for it at run time.
+func frame_name_c(scalar $cg, str $name) str {
+    my str $fnp = "" . $cg->{"current_fn_package"};
+    if (length($fnp) == 0) { $fnp = "main"; }
+    return c_str_lit($name) . " \"\\0\" \"\\002\" " . c_str_lit($fnp);
+}
+
 func cg_diag_file(scalar $cg) str {
     my str $df_file = "" . $cg->{"cur_src_file"};
     if (length($df_file) > 0) { return $df_file; }

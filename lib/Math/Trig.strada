@@ -57,9 +57,9 @@ version "1.0.0";
 #   is -asinh(-x); Perl goes through a series and a complex logarithm.
 # - great_circle_waypoint returns an empty list (Perl: undef) for two
 #   opposite points.
-# - No Inf export (write 9**9**9).
 
 func pi() num { return 4 * math::atan2(1, 1); }
+func Inf() num { return 9**9**9; }
 func pi2() num { return 2 * pi(); }
 func pi4() num { return 4 * pi(); }
 func pip2() num { return pi() / 2; }

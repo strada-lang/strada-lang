@@ -10562,7 +10562,7 @@ func gen_expression_anon_func(scalar $cg, scalar $expr) void {
     my str $body_content = sb_to_string($cg->{"output_sb"});
     $def = $def . "    (void)__captures;\n";
     if ($cg->{"func_tracks_depth"} == 1) {
-        $def = $def . "    strada_stack_push_il(\"<anon>\", " . c_str_lit($cg->{"filename"}) . ");\n";
+        $def = $def . "    strada_stack_push_il(" . frame_name_c($cg, "<anon>") . ", " . c_str_lit(cg_diag_file($cg)) . ");\n";
     } elsif ($cg->{"func_tracks_depth"} == 2) {
         $def = $def . "    strada_depth_push_il(\"<anon>\", " . c_str_lit($cg->{"filename"}) . ");\n";
     }

@@ -13923,7 +13923,15 @@ void strada_stack_set_line(int line) {
     strada_call_stack[strada_call_depth].line = line;
 }
 
-/* caller() - returns hash with function, file, line of the calling frame.
+/* The package a frame's function is in: generated code writes it behind the
+ * name (frame_name_c in CodeGen.strada). */
+static const char *strada_frame_package(const char *func_name) {
+    if (!func_name) return "main";
+    const char *p = func_name + strlen(func_name) + 1;
+    return *p == '\2' ? p + 1 : "main";
+}
+
+/* caller() - returns hash with function, package, file, line of the calling frame.
  * Level 0 = immediate caller, 1 = caller's caller, etc. */
 StradaValue* strada_caller_info(StradaValue *level_sv) {
     /* the level as a 64-bit number: cut to int, 2**40 was level 0 and
@@ -13942,6 +13950,8 @@ StradaValue* strada_caller_info(StradaValue *level_sv) {
     StradaValue *result = strada_new_hash();
     strada_hash_set_take(result->value.hv, "function",
         strada_new_str(frame->func_name ? frame->func_name : ""));
+    strada_hash_set_take(result->value.hv, "package",
+        strada_new_str(strada_frame_package(frame->func_name)));
     strada_hash_set_take(result->value.hv, "file",
         strada_new_str(frame->file_name ? frame->file_name : ""));
     strada_hash_set_take(result->value.hv, "line",

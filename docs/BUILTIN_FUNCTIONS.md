@@ -575,7 +575,7 @@ A mistake in a template is an error with Perl's message (`Invalid type 'y' in pa
 | Function | Signature | Description |
 |---|---|---|
 | `core::errno()` | `→ int` | Current errno. |
-| `core::caller(level)` | `int → hash` | Returns hash with function/file/line (undef if there is no such frame). level=0 is immediate caller. |
+| `core::caller(level)` | `int → hash` | Returns hash with function/package/file/line (undef if there is no such frame). level=0 is immediate caller. |
 | `core::stack_trace()` | `→ str` | Format current call stack. |
 | `core::wantarray()` | `→ int` | 1 when the caller wants a list, 0 when it wants one value, undef when the call is a statement of its own. |
 | `core::wanthash()` | `→ int` | 1 if caller expects a hash. |

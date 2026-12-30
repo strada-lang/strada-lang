@@ -1967,7 +1967,7 @@ void vm_program_free(VMProgram *p) {
     for (size_t i = 0; i < p->func_count; i++) {
         vm_chunk_free_jit(&p->funcs[i]);
         free(p->funcs[i].code); free(p->funcs[i].dt_code); free(p->funcs[i].dt_aux);
-        free(p->funcs[i].dt_pc); free(p->funcs[i].ln_pc); free(p->funcs[i].ln_line); free(p->funcs[i].src_file);
+        free(p->funcs[i].dt_pc); free(p->funcs[i].ln_pc); free(p->funcs[i].ln_line); free(p->funcs[i].src_file); free(p->funcs[i].frame_pkg);
         free(p->funcs[i].name); free(p->funcs[i].priv_pkg); free(p->funcs[i].int_consts); free(p->funcs[i].rawint_slots);
         for (size_t j = 0; j < p->funcs[i].str_const_count; j++) {
             free(p->funcs[i].str_consts[j]);
@@ -2072,6 +2072,15 @@ static int vm_frame_line(VMFrame *f) {
     return best >= 0 ? c->ln_line[best] : 0;
 }
 
+/* A frame's name as compiled code has it */
+static const char *vm_frame_name(const char *n) {
+    if (n[0] != '_' || n[1] != '_') return n;
+    if (strncmp(n, "__closure_", 10) == 0) return "<anon>";
+    if (strncmp(n, "__begin_", 8) == 0) return "BEGIN";
+    if (strncmp(n, "__end_", 6) == 0) return "END";
+    return n;
+}
+
 /* Call stack in the compiled backend's format, innermost first:
  *   "  at NAME (FILE)" for the innermost frame, "  at NAME (FILE:LINE)" for
  * the others (the line of their call). Caller frees. */
@@ -2082,7 +2091,7 @@ static char *vm_build_trace(VM *vm, int top, int plain) {
     t[0] = 0;
     for (int i = top; i >= 0; i--) {
         VMFrame *f = &vm->frames[i];
-        const char *nm = (f->chunk && f->chunk->name) ? f->chunk->name : "(unknown)";
+        const char *nm = (f->chunk && f->chunk->name) ? vm_frame_name(f->chunk->name) : "(unknown)";
         if (nm[0] == '_' && nm[1] == '_') continue;          /* __globals_init, __import_calls ... */
         const char *file = (f->chunk && f->chunk->src_file) ? f->chunk->src_file : "?";
         char cname[256];
@@ -14428,8 +14437,9 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             }
             VMHash *info = vm_hash_new(8);
             VMFrame *cf = &vm->frames[idx];
-            if (cf->chunk && cf->chunk->name) vm_hash_set(info, "function", vm_str(cf->chunk->name));
+            if (cf->chunk && cf->chunk->name) vm_hash_set(info, "function", vm_str(vm_frame_name(cf->chunk->name)));
             else vm_hash_set(info, "function", vm_str("(unknown)"));
+            vm_hash_set(info, "package", vm_str((cf->chunk && cf->chunk->frame_pkg) ? cf->chunk->frame_pkg : "main"));
             vm_hash_set(info, "file", vm_str((cf->chunk && cf->chunk->src_file) ? cf->chunk->src_file : "(unknown)"));
             vm_hash_set(info, "line", VM_MAKE_INT(vm_frame_line(cf)));
             SP_PUSH(VM_MAKE_PTR(info));

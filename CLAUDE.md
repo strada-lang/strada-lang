@@ -6256,6 +6256,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   registered as methods when the program blesses into main or names it as a class
   (`main_cls`, `parser_note_main_class`); other programs' C is unchanged. Not in a
   unit without `main()`. Test `main_package_methods`.
+- **`core::caller()` gives the frame's `package` (2026-12-30)**; BEGIN and END
+  blocks are frames of their own (`BEGIN`, `END`), in traces too, and a closure's
+  frame names the file it is written in. Compiled: the package stands behind the
+  NUL of the frame's name literal (`frame_name_c`, `strada_frame_package`), so a
+  call does nothing for it; C code that calls `strada_stack_push` must write its
+  literals the same way. VM: `VMChunk.frame_pkg`. A file-level initializer of a
+  module still counts as `main`. Test `caller_package`.
+- `for (my @x = LIST; @x; ...)` parses. VM: a bare array, hash, `/re/` or
+  `keys(...)` as the condition of a C-style `for` was always true
+  (`ast_new_for_stmt`). Test `for_over_an_array_condition`.
+- `sort`, `nsort` and `reverse` of a `core::readdir` that failed gave a list of one
+  undef (`ast_list_or_failed`); `File::Path::remove_tree` recursed for ever on a
+  directory it may not read. Test `failed_readdir_is_no_list`.
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs
@@ -6267,7 +6280,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 
 - Uncaught exceptions automatically print stack traces
 - `core::stack_trace()` - Manual stack trace as string
-- `core::caller()` - Returns hash with `function`, `file`, `line` of calling frame
+- `core::caller()` - Returns hash with `function`, `package`, `file`, `line` of calling frame
 - `core::caller($level)` - Optional level: 0 = immediate caller, 1 = caller's caller, etc.
 - `--no-stack-trace` flag to disable for performance
 - `core::set_recursion_limit($n)` - Deep recursion protection (default: 1000). Part of stack-trace tracking, so only active in programs that use try/throw/caller/stack_trace (or `--stack-trace`). Calls deeper than the 256-entry frame array are counted (`strada_call_overflow`) rather than recorded, so the limit is exact; a try frame saves the logical depth (`strada_stack_mark`) and a throw restores it.

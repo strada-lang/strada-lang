@@ -6994,6 +6994,7 @@ static void compile_expr(CompCtx *ctx, StradaValue *node) {
         {
             const char *clf = ctx->chunk->src_file ? ctx->chunk->src_file : g_vm_src_file;
             if (clf && clf[0]) inner.chunk->src_file = strdup(clf);
+            if (ctx->chunk->frame_pkg) inner.chunk->frame_pkg = strdup(ctx->chunk->frame_pkg);
         }
 
         inner.prog = ctx->prog;
@@ -13964,7 +13965,7 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
         free(chunk->str_const_vals);
         for (int ci = 0; ci < chunk->capture_count; ci++) free(chunk->capture_names[ci]);
         free(chunk->capture_names);
-        free(chunk->dt_pc); free(chunk->ln_pc); free(chunk->ln_line); free(chunk->src_file);
+        free(chunk->dt_pc); free(chunk->ln_pc); free(chunk->ln_line); free(chunk->src_file); free(chunk->frame_pkg);
         char *saved_priv = chunk->priv_pkg;   /* set when the names were registered */
         int saved_pkg_len = chunk->pkg_len, saved_pkg_colons = chunk->pkg_colons;
         memset(chunk, 0, sizeof(VMChunk));
@@ -13988,6 +13989,8 @@ static int compile_function(VMProgram *prog, StradaValue *func_node) {
         if (!ff || !ff[0]) ff = g_vm_src_file;
         free(chunk->src_file);
         chunk->src_file = (ff && ff[0]) ? strdup(ff) : NULL;
+        free(chunk->frame_pkg);
+        chunk->frame_pkg = (ctx.cur_package && ctx.cur_package[0]) ? strdup(ctx.cur_package) : NULL;
     }
 
     /* Add parameters as locals, detect variadic */
@@ -14869,6 +14872,14 @@ static void vm_register_qualified_vars(StradaValue *ast) {
 
 /* The length of the package part of function NAME (A_B_f of package A::B: 3),
  * -1 for package main, 0 when NAME does not start with it. */
+/* A BEGIN or END block's frame: the file and package it is written in */
+static void vm_block_frame(VMChunk *c, StradaValue *block) {
+    const char *f = ast_str(block, "file"), *p = ast_str(block, "source_module");
+    if (!f || !f[0]) f = g_vm_src_file;
+    if (f && f[0]) c->src_file = strdup(f);
+    if (p && p[0]) c->frame_pkg = strdup(p);
+}
+
 static int vm_func_pkg_len(const char *name, const char *pkg) {
     if (!pkg || !pkg[0] || strcmp(pkg, "main") == 0) return -1;
     int n = 0;
@@ -15180,6 +15191,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
         bctx.prog = prog;
         bctx.func_name = bname;
         bctx.cur_package = ast_str(block, "source_module");
+        vm_block_frame(bchunk, block);
         prescan_vm_labels(&bctx, block, 0, 0);
         compile_block(&bctx, block);
         bchunk = &prog->funcs[bfunc_idx]; /* refresh after potential realloc */
@@ -15290,6 +15302,7 @@ VMProgram *vm_compile_program(StradaValue *ast) {
         ectx.prog = prog;
         ectx.func_name = ename;
         ectx.cur_package = ast_str(block, "source_module");
+        vm_block_frame(echunk, block);
         prescan_vm_labels(&ectx, block, 0, 0);
         compile_block(&ectx, block);
         echunk = &prog->funcs[efunc_idx]; /* refresh after potential realloc */

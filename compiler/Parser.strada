@@ -1018,6 +1018,12 @@ func parser_current(scalar $parser) scalar {
     return $tokens->[$pos];
 }
 
+func parser_peek_at(scalar $parser, int $n) scalar {
+    my int $pos = $parser->{"pos"} + $n;
+    if ($pos >= $parser->{"token_count"}) { return parser_current($parser); }
+    return $parser->{"tokens"}->[$pos];
+}
+
 func parser_peek(scalar $parser) scalar {
     my scalar $tokens = $parser->{"tokens"};
     my int $pos = $parser->{"pos"} + 1;
@@ -1233,6 +1239,7 @@ func parse_bare_list_call(scalar $parser, str $name, int $call_line) scalar {
 # (core::open(PATH, MODE), which returns the handle, is the Strada form.)
 func parser_finish_call(scalar $parser, scalar $call) scalar {
     my str $fc_n = "" . $call->{"name"};
+    if ($call->{"arg_count"} == 1 && ($fc_n eq "nsort" || $fc_n eq "reverse")) { $call->{"args"}->[0] = ast_list_or_failed($call->{"args"}->[0]); }
     if ($fc_n eq "reverse" && $call->{"arg_count"} == 1) {
         my scalar $rv_a = $call->{"args"}->[0];
         my int $rv_t = $rv_a->{"type"} + 0;
@@ -7390,6 +7397,18 @@ func parser_for_is_list(scalar $parser) int {
     return 0;
 }
 
+# At `my`: does it declare an array or a hash (my @x, my int @x, my hash %x)?
+func parser_my_is_container(scalar $parser) int {
+    my int $i = 1;
+    while ($i < 3) {
+        my str $t = parser_peek_at($parser, $i)->{"type"};
+        if ($t eq "AT" || $t eq "PERCENT") { return 1; }
+        if ($t eq "DOLLAR") { return 0; }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
 func parse_for_stmt(scalar $parser, str $label) scalar {
     my int $for_line = parser_current_line($parser);
     parser_expect($parser, "FOR");
@@ -7417,6 +7436,14 @@ func parse_for_stmt(scalar $parser, str $label) scalar {
         parser_advance($parser);
         $for_out = ast_new_block();
         ast_add_statement($for_out, parse_destructure_core($parser, $for_line));
+    } elsif (parser_check($parser, "MY") && parser_my_is_container($parser) == 1) {
+        # for (my @queue = LIST; @queue; ...)
+        my array @fc_decls = ();
+        $init = parse_cond_expr($parser, \@fc_decls);
+        $for_out = ast_new_block();
+        ast_add_statement($for_out, $fc_decls[0]);
+        ast_add_statement($for_out, parser_void_stmt($init));
+        $init = 0;
     } elsif (parser_check($parser, "MY")) {
         # Variable declaration (without semicolon)
         parser_advance($parser);

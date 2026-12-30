@@ -1325,6 +1325,7 @@ Uncaught exceptions print a stack trace and exit (disable trace tracking with th
 ```strada
 my scalar $info = core::caller();        # immediate caller
 say($info->{"function"});
+say($info->{"package"});             # the package it is written in
 say($info->{"file"});
 say($info->{"line"});
 my scalar $up = core::caller(1);          # caller's caller

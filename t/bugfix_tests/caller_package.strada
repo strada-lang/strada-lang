@@ -1,0 +1,24 @@
+# EXPECT: Pk::A Pk::A Pk::A Pk::A main BEGIN|Pk::A <anon>|Pk::A Pk_A_inn2|Pk::A main|main
+# core::caller(): the package a frame is in (a function, a closure, a BEGIN
+# block); BEGIN and END blocks are frames of their own
+package Lib::X;
+func who { my $c = core::caller(0); return $c->{"package"}; }
+func what { my $c = core::caller(0); return $c->{"function"} . "|" . $c->{"package"}; }
+package Pk::A;
+our $f;
+our @seen;
+BEGIN { $f = Lib::X::who(); push(@seen, Lib::X::what()); }
+func inn { return Lib::X::who(); }
+func clo { return func { return Lib::X::who(); }; }
+BEGIN { my $c = func { return Lib::X::what(); }; push(@seen, $c->()); push(@seen, Pk::A::what2()); }
+func what2 { return Pk::A::inn2(); }
+func inn2 { return Lib::X::what(); }
+package main;
+func main() int {
+    my $c = Pk::A::clo();
+    my $in = func { return Lib::X::who(); };
+    my $last = Lib::X::what();
+    print(join(" ", $Pk::A::f, Pk::A::inn(), $c->(), $c->(), $in->(), $Pk::A::seen[0], $Pk::A::seen[1], $Pk::A::seen[2], $last));
+    say("");
+    return 0;
+}
