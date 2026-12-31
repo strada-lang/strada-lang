@@ -1,0 +1,27 @@
+# What the gate's seeds (920000 to 920150, gate.sh) are known to find: KIND SEED PLACE.
+# Each was looked at. The reasons are in README.md, "Differences from Perl that
+# are kept". Changing gen.py changes the programs: make this list again then.
+
+# a text made of an address, reversed
+JIT 920112 c10.5
+# never ends; runs out of memory (Perl too)
+ALLTIMEOUT 920088 c0.0
+EXIT 920058 c0.0
+# a missing element passed on, looped over, or an item of (LIST)[i]
+PERL 920108 c0.4
+PERL 920119 c20.1
+PERL 920120 c20.1
+PERL 920123 c28.0
+PERL 920133 c28.1
+# the value of ?: used as an operand
+PERL 920130 c0.4
+# //= stores after its right side has run
+PERL 920145 c15.0
+# others of these kinds
+PERL 920021 c29.2
+PERL 920023 c20.5
+PERL 920048 c24.3
+PERL 920066 c27.0
+PERL 920076 c12.3
+PERL 920087 c16.5
+PERL 920094 c8.3

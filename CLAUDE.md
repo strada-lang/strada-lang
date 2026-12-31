@@ -30,26 +30,37 @@ Strada is a strongly-typed programming language inspired by Perl. It compiles to
 
 ### The full gate
 
-Before every push, with nothing skipped (no `--cached`, no `QUICK`):
+    t/gate.sh
 
-1. `make STRADAC_OPT=-O0 && make interpreter STRADAC_OPT=-O0`, then
-   `STRADA_DEFAULT_OPT=0 make lib/Eval.o tools libs STRADAC_OPT=-O0`
-2. `t/bench_gate.sh` (for changes in `compiler/`, `runtime/`, `interpreter/`)
-3. `STRADA_DEFAULT_OPT=0 ./t/run_tests.sh`
-4. `./interpreter/test/run_tests.sh`, then again with `--no-jit` (not at the
-   same time: tests share fixed `/tmp` paths)
-5. `./t/leak_tests/run_leak_tests.sh`
-6. `./t/examples_parity.sh --jit-both`
-7. `make test-selfhost STRADAC_OPT=-O0`
+Before every push, with nothing skipped (no `--cached`, no `QUICK`). It copies
+the files as they are now (new ones too) to `~/.cache/strada/gate/tree`
+(`GATE_DIR`), builds there and runs every step, so work can go on in this tree.
+About 17 minutes on 16 cores; one gate at a time. Results:
+`~/.cache/strada/gate/log/sum`, one log per step. It ends with `GATE PASSED` or
+`GATE FAILED` (exit 1).
 
-Slower checks, only when a change touches their area:
+- Commit what was tested, then `t/gate.sh --tested`: says whether the full gate
+  passed for exactly the files of that commit. Run it before the push.
+- `--main` leaves out the slower checks, `--only STEP,STEP` runs some
+  (`--list`); neither counts as the full gate.
 
-| Check | Run it after changing |
-|-------|-----------------------|
-| `t/late_read_matrix/run.sh`, `t/operand_order_matrix/run.sh` | how operands are parsed or generated |
-| `t/operand_hold_matrix/run.sh` | how generated code holds values, or the runtime's memory handling |
-| `t/random_programs_test/run.py`, unused seeds | operand order, contexts, list building |
-| `interpreter/test/dz_check/` | object destruction in the VM |
+| Step | What it runs |
+|------|--------------|
+| `build` | the compiler, interpreter, `lib/Eval.o`, tools and libs at `-O0` |
+| `bench` | `t/bench_gate.sh` |
+| `suite` | `t/run_tests.sh` |
+| `vm`, `vmnojit` | `interpreter/test/run_tests.sh`, and with `--no-jit` |
+| `leaks` | `t/leak_tests/run_leak_tests.sh` |
+| `parity` | `t/examples_parity.sh --jit-both` |
+| `selfhost` | `make test-selfhost` |
+| `late`, `order` | `t/late_read_matrix`, `t/operand_order_matrix`: how operands are parsed or generated |
+| `random` | `t/random_programs_test/gate.sh`: a fixed range of random programs; fails on a difference `known.txt` does not list |
+| `hold` | `t/operand_hold_matrix`: how generated code holds values, the runtime's memory handling |
+
+Not in it, run them after a change to their area: `t/random_programs_test/run.py`
+with seeds nobody used (operand order, contexts, list building),
+`interpreter/test/dz_check/` (object destruction in the VM),
+`t/thread_server_test/` (threads, the VM's collector).
 
 ## Build Commands
 

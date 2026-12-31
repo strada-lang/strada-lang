@@ -4,7 +4,7 @@ code, the VM, the VM without the JIT, and Perl.
 Environment: T toolchain directory (needed), W where the programs go (a new
 directory by default), MODES gen.py modes taken in turn (comma list of letters:
 x the full grammar, t typed variables, n no try/catch, b no try around the
-statements, o build at -O2), SECS deadline, NOPERL=1 leave Perl out."""
+statements, o build at -O2), SECS deadline, JOBS programs at a time (2), NOPERL=1 leave Perl out."""
 import sys, os, subprocess, re, concurrent.futures as cf
 T = os.environ['T']; D = os.path.dirname(os.path.abspath(__file__)); W = os.environ.get('W') or __import__('tempfile').mkdtemp(prefix='strada-fuzz.'); NOPERL = os.environ.get('NOPERL')
 MODES = os.environ.get('MODES', ',t,nb,tnb').split(',')
@@ -26,9 +26,8 @@ def split(out):
         if k: m[(int(k[1]), int(k[2]))] = re.sub(r'0x[0-9a-fA-F]+', '0x', l)
     return m
 END = __import__('time').time() + float(os.environ.get('SECS', '45'))
-SKIP = []
 def one(seed):
-    if __import__('time').time() > END: SKIP.append(seed); return []
+    if __import__('time').time() > END: return [('SKIP', seed, 0, 0, '')]
     b = '%s/s%d' % (W, seed); res = []; drop = set()
     mode = MODES[seed % len(MODES)]; opt = '-O2' if 'o' in mode else '-O0'
     if 'b' in mode:   # no try: leave out the functions where something dies
@@ -65,8 +64,11 @@ def one(seed):
                 res.append((kind, seed, n, q, '%s\n  before %s\n  c    %s\n  vm   %s\n  perl %s' % (line, prev, v[0], v[1], v[3]))); break
     return res
 tot = {}
-with cf.ThreadPoolExecutor(2) as ex:
+# (processes, not threads: one program's huge output would keep the others from
+# being read in time)
+with cf.ProcessPoolExecutor(int(os.environ.get('JOBS', '2'))) as ex:
     for r in ex.map(one, range(int(sys.argv[1]), int(sys.argv[2]) + 1)):
         for k in r:
-            tot[k[0]] = tot.get(k[0], 0) + 1; print('## %s %d c%d.%d\n%s' % k, flush=True)
-print('TOTAL', tot, 'not run: %d' % len(SKIP), file=sys.stderr)
+            tot[k[0]] = tot.get(k[0], 0) + 1
+            if k[0] != 'SKIP': print('## %s %d c%d.%d\n%s' % k, flush=True)
+print('TOTAL', {k: v for k, v in tot.items() if k != 'SKIP'}, 'not run: %d' % tot.get('SKIP', 0), file=sys.stderr)

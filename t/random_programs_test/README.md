@@ -21,6 +21,10 @@ After a change to code generation, the VM compiler or operand order, run a few
 hundred functions of a seed range nobody used yet. A run under valgrind
 (`strada --no-pool`) finds lifetime mistakes.
 
+`gate.sh` is the full gate's step: a fixed range of seeds, which fails on any
+difference that `known.txt` does not list. Look at a new one before adding it
+there.
+
 ## Differences from Perl that are kept
 
 These show up as `PERL` and are not bugs:
