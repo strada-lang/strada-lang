@@ -1,0 +1,40 @@
+# EXPECT: ok 0
+# Freed text blocks are reused by size. Every length around the size limits,
+# made, grown in place, shortened, shared and dropped in mixed order: each
+# text must keep its own bytes.
+package main;
+
+func text(int $n, int $seed) str {
+    my str $s = "";
+    for (my int $i = 0; $i < $n; $i++) { $s .= chr(97 + ($i * 7 + $seed) % 26); }
+    return $s;
+}
+
+func main() int {
+    my int $bad = 0;
+    my array @keep = ();
+    my array @want = ();
+    foreach my int $round (1 .. 4) {
+        for (my int $n = 0; $n <= 150; $n++) {
+            my str $w = text($n, $n + $round);
+            my str $s = "" . substr($w, 0, int($n / 2)) . substr($w, int($n / 2));   # made in one piece
+            $bad++ if $s ne $w || length($s) != $n;
+            my $shared = $s;
+            $s .= "+";                      # one longer: may cross a limit
+            $s .= "tail" x ($n % 5);
+            $bad++ if $shared ne $w || $s ne $w . "+" . ("tail" x ($n % 5));
+            push(@keep, $s); push(@want, $w . "+" . ("tail" x ($n % 5)));
+            my str $c = $w . "\n"; chomp($c); $bad++ if $c ne $w;
+            my str $r = $w; $r =~ s/a/bcd/g; my str $q = $r; $q =~ s/bcd/a/g; $bad++ if $n < 20 && $q ne $w && index($w, "bcd") < 0;
+            my %h = ($w . "k" => $n); $bad++ if $h{$w . "k"} != $n;
+        }
+        # drop every third, keep the rest
+        for (my int $i = scalar(@keep) - 1; $i >= 0; $i -= 3) { splice(@keep, $i, 1); splice(@want, $i, 1); }
+        for (my int $i = 0; $i < scalar(@keep); $i++) { $bad++ if $keep[$i] ne $want[$i]; }
+    }
+    # growing one byte at a time through all sizes, two at once
+    my str $a = ""; my str $b = "";
+    for (my int $i = 0; $i < 400; $i++) { $a .= "x"; $b .= "y"; $bad++ if length($a) != $i + 1 || index($a, "y") >= 0 || index($b, "x") >= 0; }
+    say(($bad == 0 ? "ok " : "bad ") . $bad);
+    return 0;
+}

@@ -7,6 +7,8 @@
 Changes you may notice (details in docs/LANGUAGE_GUIDE.md, "How an
 expression is evaluated" and "Integers and floating point"):
 
+- **Compiled programs are faster** (2026-12-31): closures 23%, `$h{"name" . $i}`
+  10 to 15%, JSON 12%, text handling 5 to 6%, exceptions 5% fewer instructions.
 - **Regular expressions run as machine code** (2026-12-31) once a pattern has
   been used 16 times, or at once on a long text: 3 to 7 times faster matching.
   `--no-regex-jit` builds a program without it.

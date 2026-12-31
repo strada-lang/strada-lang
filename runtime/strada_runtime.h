@@ -255,6 +255,8 @@ typedef struct StradaClosure {
     unsigned char is_func_ref; /* 1 for \&fn wrapper without closure env parameter */
     unsigned char is_variadic; /* 1 for variadic target (trailing packed args array) */
     unsigned char is_void;     /* 1 if target C function returns void */
+    unsigned char one_block;   /* STRADA_CLOSURE_ONE_BLOCK: made by the runtime's closure_record_new,
+                                  captures and mode bytes stand behind the record */
     int fixed_params;          /* Fixed param count before trailing variadic array */
 } StradaClosure;
 

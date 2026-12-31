@@ -1,0 +1,32 @@
+# Texts of 33 to 123 bytes, closures and pending releases reuse their memory.
+# Dropped by going out of scope, by a throw, from a thread and by a cycle.
+use lib "lib";
+use JSON;
+package main;
+func deep(int $n, $keep) {
+    my $a = "a text that is longer than thirty-two bytes " . $n; my $b = [$a, $n]; my $c = func () { return $a . $keep . $n; };
+    if ($n == 0) { if ($keep ne "") { throw "bottom " . $c->(); } return ""; }
+    return deep($n - 1, $a) . $b->[0];
+}
+func work(int $seed) int {
+    my int $sum = 0;
+    foreach my int $n (30 .. 130) { my $s = "x" x $n; my $t = $s . "y"; $t .= "zz"; $sum += length($t); }
+    # some 600 pending releases, twice what the first buffer holds
+    try { $sum += length(deep(150, "k")); } catch ($e) { $sum += length($e); }
+    my @f = (); foreach my $i (1 .. 20) { my ($p, $q, $r, $s, $t) = ($i, "q" . $i, [$i], {}, "t"); push(@f, func () { return $p . $q . $r->[0] . $t . (exists($s->{"a"}) ? 1 : 0); }); push(@f, func () { return $i; }); }
+    foreach my $g (@f) { $sum += length($g->()); }
+    my $self = {}; $self->{"cb"} = func () { return $self; };          # a cycle
+    my $copy = clone($f[0]); $sum += length($copy->());
+    my $doc = JSON::decode('{"plain key of more than thirty-two bytes":"value","esc\\"aped":["a\\nb","' . ("w" x 60) . '",{}],"dup":"a","dup":"b"}');
+    $sum += scalar(keys(%$doc)); my $bad = JSON::decode('{"key":["x\\ny","unterminated'); $bad = JSON::decode('{"a\\tb":"c","d":}');
+    return $sum;
+}
+func main() int {
+    my int $t = 0;
+    foreach my int $i (1 .. 4) { $t += work($i); }
+    my @w = (); foreach my int $i (1 .. 3) { push(@w, async::spawn(func () { return work($i); })); }
+    foreach my $w (@w) { $t += (await $w); }
+    core::gc_collect();
+    say($t % 7 == 0 ? "ok" : "not equal in every run");
+    return 0;
+}

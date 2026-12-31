@@ -154,8 +154,30 @@ static inline size_t strada_next_pow2(size_t n) {
 /* ===== StradaString pool — recycles short strings to avoid malloc/free ===== */
 #define SS_POOL_MAX 8192
 #define SS_POOL_DATA_MAX 32  /* max string length for pooled StradaStrings */
-/* Pooled StradaStrings are allocated at fixed size: sizeof(StradaString) + SS_POOL_DATA_MAX + 1 */
-#define SS_POOL_ALLOC_SIZE (sizeof(StradaString) + SS_POOL_DATA_MAX + 1)
+/* Pooled StradaStrings are allocated at a fixed size, the usable size of the
+ * malloc block that holds one (sizeof(StradaString) + SS_POOL_DATA_MAX + 1) */
+#define SS_POOL_ALLOC_SIZE ((size_t)56)
+/* Longer ones, up to SS_CLASS_MAX bytes of block, have a free list for each
+ * block size 72, 88, ... 136 (glibc's sizes), linked through the block. The
+ * list is found from the length alone, so a block is never smaller than
+ * ss_block_size(len): whatever makes a string longer in place must check
+ * that (strada_str_append_in_place). */
+#define SS_CLASS_MAX 136
+#define SS_CLASS_N 5
+#define SS_CLASS_KEEP 1024
+static inline size_t ss_block_size(size_t len) {
+    if (len <= SS_POOL_DATA_MAX) return SS_POOL_ALLOC_SIZE;
+    size_t n = sizeof(StradaString) + len + 1;
+    if (n > SS_CLASS_MAX) return n;
+    return n <= 72 ? 72 : ((n + 7) & ~(size_t)15) + 8;
+}
+/* Closure records: see closure_record_new */
+#define CLOSURE_POOL_CAPS 4
+#define CLOSURE_ONE_BLOCK 0x5A
+static StradaClosure *closure_record_new(int captures);
+static void closure_record_free(StradaClosure *cl);
+static void closure_pool_cleanup(void);
+#define SS_CLASS_OF(block) (((block) - 72) >> 4)
 /* The StradaString free-list (like the sv/instance pools) is single-threaded
  * only — it has no lock, so concurrent push/pop corrupt the stack (double-free
  * at exit). Bypassed when threads are active. Forward decl; defined later.
@@ -179,11 +201,43 @@ __attribute__((constructor)) static void strada_no_pool_init(void) {
 }
 static StradaString *ss_pool_stack[SS_POOL_MAX];
 static int ss_pool_count = 0;
+static StradaString *ss_class_free[SS_CLASS_N];
+static int ss_class_count[SS_CLASS_N];
 
 static void ss_pool_cleanup(void) {
     for (int i = 0; i < ss_pool_count; i++)
         free(ss_pool_stack[i]);
     ss_pool_count = 0;
+    for (int c = 0; c < SS_CLASS_N; c++) {
+        while (ss_class_free[c]) {
+            StradaString *ss = ss_class_free[c];
+            memcpy(&ss_class_free[c], ss, sizeof(void *));
+            free(ss);
+        }
+        ss_class_count[c] = 0;
+    }
+}
+
+/* A block for a string of LEN bytes (refcount, hash and len not set).
+ * Short strings are the common case and stay inline. */
+static __attribute__((noinline)) StradaString *ss_block_new_slow(size_t len) {
+    size_t n = ss_block_size(len);
+    if (n <= SS_CLASS_MAX && len > SS_POOL_DATA_MAX && !strada_threading_active) {
+        size_t c = SS_CLASS_OF(n);
+        StradaString *ss = ss_class_free[c];
+        if (ss) {
+            memcpy(&ss_class_free[c], ss, sizeof(void *));
+            ss_class_count[c]--;
+            return ss;
+        }
+    }
+    return sr_xmalloc(n);
+}
+static inline __attribute__((always_inline)) StradaString *ss_block_new(size_t len) {
+    if (!strada_threading_active && len <= SS_POOL_DATA_MAX && ss_pool_count > 0) {
+        return ss_pool_stack[--ss_pool_count];
+    }
+    return ss_block_new_slow(len);
 }
 
 /* 2-entry TLS UTF-8 char<->byte cursor cache for strings >= 64 bytes.
@@ -219,9 +273,21 @@ void ss_decref_slow(StradaString *ss) {
      * the pool has no lock). */
     if (!strada_threading_active && !strada_no_pool && ss->len <= SS_POOL_DATA_MAX && ss_pool_count < SS_POOL_MAX) {
         ss_pool_stack[ss_pool_count++] = ss;
-    } else {
-        free(ss);
+        return;
     }
+    if (!strada_threading_active && !strada_no_pool && ss->len > SS_POOL_DATA_MAX) {
+        size_t n = ss_block_size(ss->len);
+        if (n <= SS_CLASS_MAX) {
+            size_t c = SS_CLASS_OF(n);
+            if (ss_class_count[c] < SS_CLASS_KEEP) {
+                memcpy(ss, &ss_class_free[c], sizeof(void *));
+                ss_class_free[c] = ss;
+                ss_class_count[c]++;
+                return;
+            }
+        }
+    }
+    free(ss);
 }
 
 /* ===== Interned StradaString singletons for hash keys =====
@@ -419,12 +485,7 @@ StradaString *ss_new(const char *s, uint32_t len, uint32_t hash) {
             if (hash == 0 || hash == cs->hash) return cs;
         }
     }
-    StradaString *ss;
-    if (!strada_threading_active && len <= SS_POOL_DATA_MAX && ss_pool_count > 0) {
-        ss = ss_pool_stack[--ss_pool_count];
-    } else {
-        ss = malloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + len + 1);
-    }
+    StradaString *ss = ss_block_new(len);
     ss->refcount = 1;
     ss->hash = hash;
     ss->len = len;
@@ -435,12 +496,7 @@ StradaString *ss_new(const char *s, uint32_t len, uint32_t hash) {
 
 /* Allocate an uninitialized StradaString buffer — caller fills in data[] */
 static inline StradaString *ss_new_uninit(uint32_t len) {
-    StradaString *ss;
-    if (!strada_threading_active && len <= SS_POOL_DATA_MAX && ss_pool_count > 0) {
-        ss = ss_pool_stack[--ss_pool_count];
-    } else {
-        ss = malloc(len <= SS_POOL_DATA_MAX ? SS_POOL_ALLOC_SIZE : sizeof(StradaString) + len + 1);
-    }
+    StradaString *ss = ss_block_new(len);
     ss->refcount = 1;
     ss->hash = 0;
     ss->len = len;
@@ -808,7 +864,7 @@ static inline void strada_struct_name_free(char *p) {
 extern int strada_threading_active;
 
 /* Forward declaration — used by strada_to_str for tagged ints */
-static inline int strada_fast_itoa(int64_t val, char *buf);
+static int strada_fast_itoa(int64_t val, char *buf);
 
 /* Format a double using Perl's stringification conventions:
  *   - +inf  → "Inf"
@@ -3186,6 +3242,18 @@ static void strada_fh_writeback_sync(FILE *fh) {
 /* Forward declaration for hash function used by weak ref helper */
 static unsigned int strada_hash_string(const char *str);
 static unsigned int strada_hash_bytes(const char *p, size_t len);
+/* The djb2 hash of a text whose beginning hashes to HASH, continued with the
+ * LEN bytes at P: four at a time, hash * 33**4 + c0 * 33**3 + ... (bytes are
+ * promoted as plain char, exactly as in strada_hash_string). */
+static inline unsigned int strada_hash_more(unsigned int hash, const char *p, size_t len) {
+    while (len >= 4) {
+        hash = hash * 1185921u + (unsigned int)(int)p[0] * 35937u + (unsigned int)(int)p[1] * 1089u
+             + (unsigned int)(int)p[2] * 33u + (unsigned int)(int)p[3];
+        p += 4; len -= 4;
+    }
+    while (len > 0) { hash = hash * 33u + (unsigned int)(int)*p++; len--; }
+    return hash;
+}
 
 static void strada_weaken_hv_entry_len(StradaHash *hv, const char *key, uint32_t key_len);
 void strada_weaken_hv_entry(StradaHash *hv, const char *key) {
@@ -4012,33 +4080,35 @@ StradaValue* strada_to_str_sv(StradaValue *sv) {
 /* Fast integer-to-string conversion without snprintf overhead.
  * Writes digits into buf (must be >= 21 bytes for int64_t range).
  * Returns number of characters written (not including NUL terminator). */
-static inline int strada_fast_itoa(int64_t val, char *buf) {
-    if (val == 0) {
-        buf[0] = '0';
-        buf[1] = '\0';
-        return 1;
+static int strada_fast_itoa(int64_t val, char *buf) {
+    static const char two[201] =
+        "00010203040506070809" "10111213141516171819" "20212223242526272829" "30313233343536373839"
+        "40414243444546474849" "50515253545556575859" "60616263646566676869" "70717273747576777879"
+        "80818283848586878889" "90919293949596979899";
+    uint64_t u = (uint64_t)val;
+    char *o = buf;
+    if (val < 0) { *o++ = '-'; u = 0 - u; }
+    /* the number of digits, then two at a time from the end */
+    int n = 1;
+    for (uint64_t t = u; ; ) {
+        if (t < 10) break;
+        if (t < 100) { n += 1; break; }
+        if (t < 1000) { n += 2; break; }
+        if (t < 10000) { n += 3; break; }
+        t /= 10000; n += 4;
     }
-    char tmp[21]; /* max digits for int64_t + sign */
-    int pos = 0;
-    uint64_t uval;
-    int neg = 0;
-    if (val < 0) {
-        neg = 1;
-        uval = (uint64_t)(-(val + 1)) + 1; /* handle INT64_MIN safely */
-    } else {
-        uval = (uint64_t)val;
+    char *e = o + n;
+    *e = '\0';
+    char *w = e;
+    while (u >= 100) {
+        uint64_t q = u / 100;
+        unsigned r = (unsigned)(u - q * 100);
+        w -= 2; memcpy(w, two + r * 2, 2);
+        u = q;
     }
-    while (uval > 0) {
-        tmp[pos++] = '0' + (uval % 10);
-        uval /= 10;
-    }
-    int len = 0;
-    if (neg) buf[len++] = '-';
-    for (int i = pos - 1; i >= 0; i--) {
-        buf[len++] = tmp[i];
-    }
-    buf[len] = '\0';
-    return len;
+    if (u >= 10) memcpy(w - 2, two + u * 2, 2);
+    else w[-1] = (char)('0' + u);
+    return (int)(e - buf);
 }
 
 /* Non-allocating string conversion for hot paths.
@@ -6084,12 +6154,7 @@ static unsigned int strada_hash_string(const char *str) {
 /* The same hash over a byte range (keys may hold NUL bytes); equal to
  * strada_hash_string() for any NUL-free string. */
 static unsigned int strada_hash_bytes(const char *p, size_t len) {
-    unsigned int hash = 5381;
-    for (size_t i = 0; i < len; i++) {
-        int c = p[i];   /* promoted exactly as in strada_hash_string */
-        hash = ((hash << 5) + hash) + c;
-    }
-    return hash;
+    return strada_hash_more(5381, p, len);
 }
 
 /* Resize hash table when load factor exceeds threshold */
@@ -6154,6 +6219,7 @@ static void strada_register_pool_atexits(void) {
     cleanup_registered = 1;
     atexit(strada_intern_cleanup);
     atexit(ss_pool_cleanup);
+    atexit(closure_pool_cleanup);
     atexit(strada_sv_pool_cleanup);
     atexit(strada_array_pool_cleanup);
     atexit(strada_meta_pool_cleanup);
@@ -7688,6 +7754,14 @@ static const char* build_concat_key_buf(
     const char *suffix_str = NULL;
 
     if (STRADA_IS_TAGGED_INT(suffix)) {
+        if (prefix && prefix_len + sizeof(suffix_tb) < stack_buflen) {   /* the usual "name" . $i */
+            memcpy(stack_buf, prefix, prefix_len);
+            size_t total = prefix_len + strada_fast_itoa(STRADA_TAGGED_INT_VAL(suffix), stack_buf + prefix_len);
+            stack_buf[total] = '\0';
+            *out_hash = strada_hash_bytes(stack_buf, total);
+            *out_len = total;
+            return stack_buf;
+        }
         suffix_len = strada_fast_itoa(STRADA_TAGGED_INT_VAL(suffix), suffix_tb);
         suffix_str = suffix_tb;
     } else if (suffix) {
@@ -8956,7 +9030,8 @@ static StradaValue* strada_str_append_in_place(StradaValue *a, const char *str_b
     StradaString *ss = SS_FROM_PV(a->value.pv);
 #ifdef __linux__
     size_t usable = malloc_usable_size(ss);
-    if (usable >= sizeof(StradaString) + new_len + 1) {
+    if (usable >= sizeof(StradaString) + new_len + 1
+        && (new_len > SS_CLASS_MAX || usable >= ss_block_size(new_len))) {
         if (len_b > 0) memcpy(ss->data + len_a, str_b, len_b);
         ss->data[new_len] = '\0';
         ss->len = (uint32_t)new_len;
@@ -14013,60 +14088,70 @@ static void strada_snapshot_exception_trace(void) {
  * push past the cap was silently dropped, leaking that value on a throw).
  * `overflow` now only counts pushes dropped because growing failed (OOM). */
 #define STRADA_CLEANUP_INLINE_CAP 256
-static STRADA_CLEANUP_TLS StradaValue *strada_pc_inline[STRADA_CLEANUP_INLINE_CAP];
-/* The value a pushed variable held when pushed. Never released from here:
- * it only keeps that value visibly referenced, so a leak checker run when
- * the program exits from deep inside (exit() in a callee) doesn't report
- * values that are still owned by live frames. */
-static STRADA_CLEANUP_TLS StradaValue *strada_pcs_inline[STRADA_CLEANUP_INLINE_CAP];
-static STRADA_CLEANUP_TLS StradaValue **strada_pc_heap = NULL;
-static STRADA_CLEANUP_TLS StradaValue **strada_pcs_heap = NULL;
-static STRADA_CLEANUP_TLS int strada_pc_cap = STRADA_CLEANUP_INLINE_CAP;
-static STRADA_CLEANUP_TLS int strada_pending_cleanup_count = 0;
-static STRADA_CLEANUP_TLS int strada_pending_cleanup_overflow = 0;
-#define strada_pending_cleanup (strada_pc_heap ? strada_pc_heap : strada_pc_inline)
-#define strada_pending_cleanup_seen (strada_pcs_heap ? strada_pcs_heap : strada_pcs_inline)
+/* All of a thread's state is one record, so that a push works out one
+ * thread-local address (it was one for each of five variables). `e` holds
+ * `cap` entries and behind them `cap` more: the value a pushed variable held
+ * when pushed. Never released from there: it only keeps that value visibly
+ * referenced, so a leak checker run when the program exits from deep inside
+ * (exit() in a callee) doesn't report values that are still owned by live
+ * frames. A thread starts with `cap` 0; its first push takes the inline
+ * buffer. */
+typedef struct {
+    StradaValue **e;
+    int count, cap, overflow;
+} StradaPendingCleanup;
+static STRADA_CLEANUP_TLS StradaPendingCleanup strada_pc;
+static STRADA_CLEANUP_TLS StradaValue *strada_pc_inline[2 * STRADA_CLEANUP_INLINE_CAP];
+#define strada_pending_cleanup (strada_pc.e)
+#define strada_pending_cleanup_count (strada_pc.count)
+#define strada_pending_cleanup_overflow (strada_pc.overflow)
 
 /* Make room for `need` entries. Returns 0 when the allocation failed. */
-static int strada_pc_reserve(int need) {
-    if (need <= strada_pc_cap) return 1;
-    int ncap = strada_pc_cap;
+static __attribute__((noinline)) int strada_pc_reserve(int need) {
+    StradaPendingCleanup *pc = &strada_pc;
+    if (need <= pc->cap) return 1;
+    if (!pc->e) {
+        pc->e = strada_pc_inline;
+        pc->cap = STRADA_CLEANUP_INLINE_CAP;
+        if (need <= pc->cap) return 1;
+    }
+    int ncap = pc->cap;
     while (ncap < need) {
         if (ncap > (1 << 28)) return 0;
         ncap *= 2;
     }
-    StradaValue **a = (StradaValue **)malloc((size_t)ncap * sizeof(StradaValue *));
-    StradaValue **b = (StradaValue **)malloc((size_t)ncap * sizeof(StradaValue *));
-    if (!a || !b) { free(a); free(b); return 0; }
-    memcpy(a, strada_pending_cleanup, (size_t)strada_pending_cleanup_count * sizeof(StradaValue *));
-    memcpy(b, strada_pending_cleanup_seen, (size_t)strada_pending_cleanup_count * sizeof(StradaValue *));
-    free(strada_pc_heap);
-    free(strada_pcs_heap);
-    strada_pc_heap = a;
-    strada_pcs_heap = b;
-    strada_pc_cap = ncap;
+    StradaValue **a = (StradaValue **)malloc((size_t)ncap * 2 * sizeof(StradaValue *));
+    if (!a) return 0;
+    memcpy(a, pc->e, (size_t)pc->count * sizeof(StradaValue *));
+    memcpy(a + ncap, pc->e + pc->cap, (size_t)pc->count * sizeof(StradaValue *));
+    if (pc->e != strada_pc_inline) free(pc->e);
+    pc->e = a;
+    pc->cap = ncap;
     return 1;
 }
 
-/* Free a thread's grown buffers once its stack is empty (thread exit). */
+/* Free a thread's grown buffer once its stack is empty (thread exit). */
 void strada_cleanup_stack_release(void) {
-    if (strada_pending_cleanup_count != 0) return;
-    free(strada_pc_heap); strada_pc_heap = NULL;
-    free(strada_pcs_heap); strada_pcs_heap = NULL;
-    strada_pc_cap = STRADA_CLEANUP_INLINE_CAP;
+    if (strada_pc.count != 0) return;
+    if (strada_pc.e != strada_pc_inline) free(strada_pc.e);
+    strada_pc.e = NULL;
+    strada_pc.cap = 0;
 }
 
-static inline int strada_pc_room(void) {
-    if (__builtin_expect(strada_pending_cleanup_overflow != 0, 0)) return 0;
-    if (__builtin_expect(strada_pending_cleanup_count < strada_pc_cap, 1)) return 1;
-    return strada_pc_reserve(strada_pending_cleanup_count + 1);
+/* Push an entry and the value it stands for when there is no room (or the
+ * first time): out of line, so that the ordinary push needs no stack frame. */
+static __attribute__((noinline)) void strada_pc_push_slow(StradaValue *entry, StradaValue *seen) {
+    StradaPendingCleanup *pc = &strada_pc;
+    if (pc->overflow != 0 || !strada_pc_reserve(pc->count + 1)) { pc->overflow++; return; }
+    pc->e[pc->cap + pc->count] = seen;
+    pc->e[pc->count++] = entry;
 }
+#define STRADA_PC_ROOM(pc) __builtin_expect((pc)->count < (pc)->cap && (pc)->overflow == 0, 1)
 
 void strada_cleanup_push(StradaValue *sv) {
-    if (__builtin_expect(strada_pc_room(), 1))
-        strada_pending_cleanup[strada_pending_cleanup_count++] = sv;
-    else
-        strada_pending_cleanup_overflow++;
+    StradaPendingCleanup *pc = &strada_pc;
+    if (STRADA_PC_ROOM(pc)) pc->e[pc->count++] = sv;
+    else strada_pc_push_slow(sv, NULL);
 }
 /* A local variable or parameter is pushed by ADDRESS (tagged with bit 1
  * bit): it may be reassigned after the push, and unwinding must release the
@@ -14074,19 +14159,26 @@ void strada_cleanup_push(StradaValue *sv) {
  * already be freed). The throw drains the stack before longjmp'ing, while
  * the frames holding these variables still exist. */
 void strada_cleanup_push_slot(StradaValue **slot) {
-    if (__builtin_expect(strada_pc_room(), 1)) {
-        strada_pending_cleanup_seen[strada_pending_cleanup_count] = *slot;
-        strada_pending_cleanup[strada_pending_cleanup_count++] = (StradaValue *)((uintptr_t)slot | 2);
+    StradaPendingCleanup *pc = &strada_pc;
+    StradaValue *entry = (StradaValue *)((uintptr_t)slot | 2);
+    if (STRADA_PC_ROOM(pc)) {
+        StradaValue **e = pc->e + pc->count++;
+        e[pc->cap] = *slot;
+        *e = entry;
     } else {
-        strada_pending_cleanup_overflow++;
+        strada_pc_push_slow(entry, *slot);
     }
 }
 void strada_cleanup_push_cell(StradaValue **cell_slot) {
-    if (__builtin_expect(strada_pc_room(), 1)) {
-        strada_pending_cleanup_seen[strada_pending_cleanup_count] = cell_slot ? *cell_slot : NULL;
-        strada_pending_cleanup[strada_pending_cleanup_count++] = (StradaValue *)((uintptr_t)cell_slot | 4);
+    StradaPendingCleanup *pc = &strada_pc;
+    StradaValue *entry = (StradaValue *)((uintptr_t)cell_slot | 4);
+    StradaValue *seen = cell_slot ? *cell_slot : NULL;
+    if (STRADA_PC_ROOM(pc)) {
+        StradaValue **e = pc->e + pc->count++;
+        e[pc->cap] = seen;
+        *e = entry;
     } else {
-        strada_pending_cleanup_overflow++;
+        strada_pc_push_slow(entry, seen);
     }
 }
 /* Entries: a value (pointer, or a tagged int: bit 0 set), a variable slot
@@ -14188,15 +14280,22 @@ typedef struct {
     int try_depth;
 } StradaInflightEntry;
 static STRADA_CLEANUP_TLS StradaInflightEntry strada_inflight_inline[STRADA_MAX_INFLIGHT];
-static STRADA_CLEANUP_TLS StradaInflightEntry *strada_inflight_heap = NULL;
-static STRADA_CLEANUP_TLS int strada_inflight_cap = STRADA_MAX_INFLIGHT;
-static STRADA_CLEANUP_TLS int strada_inflight_depth = 0;
+/* One record, for the same reason as strada_pc. `top` is the buffer in use:
+ * NULL before the first push, else the inline one or `heap`. */
+static STRADA_CLEANUP_TLS struct {
+    StradaInflightEntry *top, *heap;
+    int cap, depth;
+} strada_infl;
+#define strada_inflight_heap (strada_infl.heap)
+#define strada_inflight_cap (strada_infl.cap)
+#define strada_inflight_depth (strada_infl.depth)
 
 static inline StradaInflightEntry *strada_inflight_base(void) {
     return strada_inflight_heap ? strada_inflight_heap : strada_inflight_inline;
 }
 
 static void strada_inflight_ensure_cap(int need) {
+    if (!strada_infl.top) { strada_infl.top = strada_inflight_inline; strada_inflight_cap = STRADA_MAX_INFLIGHT; }
     if (need <= strada_inflight_cap) return;
     int new_cap = strada_inflight_cap > 0 ? strada_inflight_cap : STRADA_MAX_INFLIGHT;
     while (new_cap < need) new_cap *= 2;
@@ -14212,6 +14311,7 @@ static void strada_inflight_ensure_cap(int need) {
         }
     }
     strada_inflight_heap = nb;
+    strada_infl.top = nb;
     strada_inflight_cap = new_cap;
 }
 
@@ -14219,18 +14319,21 @@ static void strada_inflight_shrink_if_empty(void) {
     if (strada_inflight_depth == 0 && strada_inflight_heap) {
         free(strada_inflight_heap);
         strada_inflight_heap = NULL;
+        strada_infl.top = strada_inflight_inline;
         strada_inflight_cap = STRADA_MAX_INFLIGHT;
     }
 }
 
+static __attribute__((noinline)) void strada_inflight_push_slow(StradaValue *sv) {
+    strada_inflight_ensure_cap(strada_inflight_depth + 1);
+    strada_inflight_push(sv);
+}
+
 void strada_inflight_push(StradaValue *sv) {
-    if (strada_inflight_depth >= strada_inflight_cap) {
-        strada_inflight_ensure_cap(strada_inflight_depth + 1);
-    }
-    StradaInflightEntry *base = strada_inflight_base();
-    base[strada_inflight_depth].sv = sv;
-    base[strada_inflight_depth].try_depth = strada_try_depth;
-    strada_inflight_depth++;
+    if (__builtin_expect(strada_inflight_depth >= strada_inflight_cap, 0)) { strada_inflight_push_slow(sv); return; }
+    StradaInflightEntry *at = strada_infl.top + strada_infl.depth++;
+    at->sv = sv;
+    at->try_depth = strada_try_depth;
 }
 
 void strada_inflight_pop(void) {
@@ -19926,11 +20029,8 @@ void strada_free_value(StradaValue *sv) {
                          * when this is the LAST closure holding the cell. */
                         strada_cell_release(cap);
                     }
-                    free(cl->captures);
-                    if (cl->capture_is_static) free(cl->capture_is_static);
                 }
-                if (cl->prototype) free(cl->prototype);
-                free(cl);
+                closure_record_free(cl);
             }
             break;
         case STRADA_FUTURE:
@@ -20596,12 +20696,7 @@ static void cc_free_shell(StradaValue *sv) {
                 if (cl->param_count == -4 && cl->func_ptr) {
                     strada_custom_closure_box_release((StradaCustomClosureBox *)cl->func_ptr);
                 }
-                if (cl->captures) {
-                    free(cl->captures);
-                    if (cl->capture_is_static) free(cl->capture_is_static);
-                }
-                if (cl->prototype) free(cl->prototype);
-                free(cl);
+                closure_record_free(cl);
             }
             break;
         case STRADA_REGEX:
@@ -21189,11 +21284,8 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
                         if (cl->capture_is_static && cl->capture_is_static[i]) continue;
                         strada_cell_decref(cap);   /* free cell shell, not the captured value */
                     }
-                    free(cl->captures);
-                    if (cl->capture_is_static) free(cl->capture_is_static);
                 }
-                if (cl->prototype) free(cl->prototype);
-                free(cl);
+                closure_record_free(cl);
             }
             break;
         case STRADA_FUTURE:
@@ -22469,17 +22561,69 @@ void strada_cell_release(StradaValue **slot) {
     strada_decref(STRADA_CELL_SV_FROM_SLOT(slot));
 }
 
+/* A closure's record, its capture pointers and its mode bytes are one block:
+ * record, CAPTURES pointers, CAPTURES bytes. (Other code that makes a record
+ * may allocate the parts one by one: closure_record_free looks.) Blocks for
+ * up to CLOSURE_POOL_CAPS captures are kept for reuse, linked through
+ * func_ptr; single-threaded only, as the other pools. */
+static StradaClosure *closure_free_list;
+static int closure_free_count;
+#define CLOSURE_INLINE_CAPS(cl) ((StradaValue ***)((char *)(cl) + sizeof(StradaClosure)))
+
+static StradaClosure *closure_record_new(int captures) {
+    size_t n = captures > 0 ? (size_t)captures : 0;
+    StradaClosure *cl;
+    if (n <= CLOSURE_POOL_CAPS && closure_free_list && !strada_threading_active) {
+        cl = closure_free_list;
+        closure_free_list = (StradaClosure *)cl->func_ptr;
+        closure_free_count--;
+    } else {
+        size_t room = n <= CLOSURE_POOL_CAPS ? CLOSURE_POOL_CAPS : n;
+        cl = sr_xmalloc(sizeof(StradaClosure) + room * (sizeof(StradaValue **) + 1));
+    }
+    cl->captures = n ? CLOSURE_INLINE_CAPS(cl) : NULL;
+    cl->capture_is_static = NULL;
+    cl->one_block = CLOSURE_ONE_BLOCK;
+    return cl;
+}
+
+static void closure_record_free(StradaClosure *cl) {
+    if (cl->prototype) free(cl->prototype);
+    if (cl->one_block == CLOSURE_ONE_BLOCK
+        && (!cl->captures || cl->captures == CLOSURE_INLINE_CAPS(cl))) {
+        if (cl->capture_count <= CLOSURE_POOL_CAPS && closure_free_count < 1024
+            && !strada_threading_active && !strada_no_pool) {
+            cl->func_ptr = closure_free_list;
+            closure_free_list = cl;
+            closure_free_count++;
+            return;
+        }
+    } else if (cl->captures) {
+        free(cl->captures);
+        if (cl->capture_is_static) free(cl->capture_is_static);
+    }
+    free(cl);
+}
+
+static void closure_pool_cleanup(void) {
+    while (closure_free_list) {
+        StradaClosure *cl = closure_free_list;
+        closure_free_list = (StradaClosure *)cl->func_ptr;
+        free(cl);
+    }
+    closure_free_count = 0;
+}
+
 StradaValue* strada_closure_new(void *func, int params, int captures, StradaValue ***cap_array) {
     StradaValue *sv = strada_value_alloc();
     sv->type = STRADA_CLOSURE;
     sv->refcount = 1;
     sv->struct_size = 0;
 
-    StradaClosure *cl = malloc(sizeof(StradaClosure));
+    StradaClosure *cl = closure_record_new(cap_array ? captures : 0);
     cl->func_ptr = func;
     cl->param_count = params;
     cl->capture_count = captures;
-    cl->capture_is_static = NULL; /* deep-copy path always heap-allocates */
     cl->prototype = NULL;        /* set by caller via strada_closure_set_prototype */
     cl->is_func_ref = 0;
     cl->is_variadic = 0;
@@ -22490,7 +22634,6 @@ StradaValue* strada_closure_new(void *func, int params, int captures, StradaValu
      * The original cap_array contains pointers to stack variables which may
      * go out of scope before the closure runs (especially in threads). */
     if (captures > 0 && cap_array) {
-        cl->captures = malloc(sizeof(StradaValue**) * captures);
         for (int i = 0; i < captures; i++) {
             /* Refcounted storage for the captured value pointer */
             cl->captures[i] = strada_cell_alloc();
@@ -22500,8 +22643,6 @@ StradaValue* strada_closure_new(void *func, int params, int captures, StradaValu
                 strada_incref(*(cl->captures[i]));
             }
         }
-    } else {
-        cl->captures = NULL;
     }
 
     sv->value.ptr = cl;
@@ -22514,11 +22655,10 @@ StradaValue* strada_closure_new_shared(void *func, int params, int captures, Str
     sv->refcount = 1;
     sv->struct_size = 0;
 
-    StradaClosure *cl = malloc(sizeof(StradaClosure));
+    StradaClosure *cl = closure_record_new(cap_array ? captures : 0);
     cl->func_ptr = func;
     cl->param_count = params;
     cl->capture_count = captures;
-    cl->capture_is_static = NULL;
     cl->prototype = NULL;
     cl->is_func_ref = 0;
     cl->is_variadic = 0;
@@ -22526,9 +22666,8 @@ StradaValue* strada_closure_new_shared(void *func, int params, int captures, Str
     cl->fixed_params = 0;
 
     if (captures > 0 && cap_array) {
-        cl->captures = malloc(sizeof(StradaValue**) * captures);
         if (is_static) {
-            cl->capture_is_static = malloc((size_t)captures);
+            cl->capture_is_static = (unsigned char *)(cl->captures + captures);
             memcpy(cl->capture_is_static, is_static, (size_t)captures);
         }
         for (int i = 0; i < captures; i++) {
@@ -22551,8 +22690,6 @@ StradaValue* strada_closure_new_shared(void *func, int params, int captures, Str
                 }
             }
         }
-    } else {
-        cl->captures = NULL;
     }
 
     sv->value.ptr = cl;
@@ -22600,12 +22737,10 @@ StradaValue* strada_funcref_new(void *func, int params, int is_variadic, int is_
     sv->refcount = 1;
     sv->struct_size = 0;
 
-    StradaClosure *cl = malloc(sizeof(StradaClosure));
+    StradaClosure *cl = closure_record_new(0);
     cl->func_ptr = func;
     cl->param_count = params;
     cl->capture_count = 0;
-    cl->captures = NULL;
-    cl->capture_is_static = NULL;
     cl->prototype = NULL;
     cl->is_func_ref = 1;
     cl->is_variadic = is_variadic ? 1 : 0;
@@ -22634,17 +22769,15 @@ static StradaValue* strada_around_chain_new_take(StradaMethod around_fn, StradaV
     sv->refcount = 1;
     sv->struct_size = 0;
 
-    StradaClosure *cl = malloc(sizeof(StradaClosure));
+    StradaClosure *cl = closure_record_new(1);
     cl->func_ptr = (void*)around_fn;
     cl->param_count = -3;
     cl->capture_count = 1;
-    cl->capture_is_static = NULL;
     cl->prototype = NULL;
     cl->is_func_ref = 0;
     cl->is_variadic = 0;
     cl->is_void = 0;
     cl->fixed_params = 0;
-    cl->captures = malloc(sizeof(StradaValue**));
     cl->captures[0] = strada_cell_alloc();
     *(cl->captures[0]) = inner_orig;  /* takes ownership */
 
@@ -30386,11 +30519,8 @@ static void strada_release_payload(StradaValue *sv) {
                         if (cl->capture_is_static && cl->capture_is_static[i]) continue;
                         strada_cell_release(cap);
                     }
-                    free(cl->captures);
-                    if (cl->capture_is_static) free(cl->capture_is_static);
                 }
-                if (cl->prototype) free(cl->prototype);
-                free(cl);
+                closure_record_free(cl);
             }
             break;
         case STRADA_FUTURE:
@@ -30503,19 +30633,21 @@ static void strada_copy_payload_into(StradaValue *dst, StradaValue *src) {
         case STRADA_CLOSURE: {
             StradaClosure *scl = (StradaClosure *)src->value.ptr;
             if (scl) {
-                StradaClosure *ncl = (StradaClosure *)malloc(sizeof(StradaClosure));
+                int ncaps = scl->capture_count > 0 && scl->captures ? scl->capture_count : 0;
+                StradaClosure *ncl = closure_record_new(ncaps);
+                StradaValue ***ncl_caps = ncl->captures;
                 *ncl = *scl;
+                ncl->captures = ncl_caps;
+                ncl->capture_is_static = NULL;
+                ncl->one_block = CLOSURE_ONE_BLOCK;
                 if (scl->param_count == -4 && scl->func_ptr) {
                     __sync_add_and_fetch(&((StradaCustomClosureBox *)scl->func_ptr)->refcount, 1);
                 }
                 ncl->prototype = scl->prototype ? strdup(scl->prototype) : NULL;
-                if (scl->capture_count > 0 && scl->captures) {
-                    ncl->captures = (StradaValue ***)malloc(sizeof(StradaValue **) * (size_t)scl->capture_count);
+                if (ncaps) {
                     if (scl->capture_is_static) {
-                        ncl->capture_is_static = (unsigned char *)malloc((size_t)scl->capture_count);
-                        memcpy(ncl->capture_is_static, scl->capture_is_static, (size_t)scl->capture_count);
-                    } else {
-                        ncl->capture_is_static = NULL;
+                        ncl->capture_is_static = (unsigned char *)(ncl->captures + ncaps);
+                        memcpy(ncl->capture_is_static, scl->capture_is_static, (size_t)ncaps);
                     }
                     for (int i = 0; i < scl->capture_count; i++) {
                         ncl->captures[i] = scl->captures[i];
@@ -30523,9 +30655,6 @@ static void strada_copy_payload_into(StradaValue *dst, StradaValue *src) {
                             strada_cell_incref(ncl->captures[i]);
                         }
                     }
-                } else {
-                    ncl->captures = NULL;
-                    ncl->capture_is_static = NULL;
                 }
                 dst->value.ptr = ncl;
             } else {

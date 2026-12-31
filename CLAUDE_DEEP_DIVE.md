@@ -4632,3 +4632,27 @@ records above it (kept for reuse with their buffers, at most 32).
 In the VM the same is one entry of `vm->global_saves` per frame, made by
 `vm_rx_scope` at `frame->global_save_depth`; the handlers of the frame move up
 by one. Every way out of a frame unwinds that list already.
+
+## Memory reuse and pending releases (2026-12-31)
+
+- **Text blocks.** `ss_block_size(len)` is the size of the malloc block for a
+  text: 56 bytes up to 32 characters, then 72, 88, ... 136, exact above. These
+  are glibc's own block sizes, so nothing is wasted there. A freed block goes on
+  the list its LENGTH names, not the size it was allocated with; the length may
+  have shrunk (then the block is larger than needed) but must never have grown
+  past what the block's class holds. With another malloc a block can have more
+  usable bytes than glibc gives: `strada_str_append_in_place` compares with
+  `ss_block_size(new_len)`, not with the bytes it needs.
+- **Closure records.** `StradaClosure`, then `capture_count` pointers, then
+  `capture_count` mode bytes, in one block (`CLOSURE_INLINE_CAPS`). `one_block`
+  is checked together with the address: with an allocator that has no block
+  headers, a separately allocated array can stand right behind the record.
+- **Pending releases.** `strada_pc` is `{ e, count, cap, overflow }`; `e` has
+  `cap` entries and behind them `cap` values "seen", for leak checkers. `cap` is
+  0 until a thread's first push, so the fast path has one test for "first time",
+  "full" and "ordinary". On ARM each thread-local variable costs two
+  instructions to find, and a call in the slow path makes the compiler save
+  registers in the fast one: keep both out of routines this small.
+- **How it was found.** callgrind on a real page of an application (Gelato,
+  Template, Nesso, MySQL): own instructions divided by calls. 45 for a push
+  stood out; no benchmark uses pushes much.

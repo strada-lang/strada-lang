@@ -1,0 +1,29 @@
+# EXPECT: 10 | 21 | 0:1:2:3:4:5:6:7 | 45 | 6 6 | 7 8 9 | [a[b(1)b]a] | 499500 | 40 | undef-ok
+# A closure and its captured variables are one block of memory, and blocks
+# for up to four variables are reused.
+package Wrapped;
+func new($c) { return bless({}, "Wrapped"); }
+func run($s, $x) { return "(" . $x . ")"; }
+around "run" func ($orig, $s, $x) { return "b" . $orig->($s, $x) . "b"; }
+around "run" func ($orig, $s, $x) { return "a[" . $orig->($s, $x) . "]a"; }
+package main;
+func counter($n) { return func () { $n++; return $n; }; }
+func plain($x) { return $x * 2; }
+func main() int {
+    my @o = ();
+    my $sum = 0; foreach my $c (map { counter($_); } (0 .. 3)) { $sum += $c->(); } push(@o, $sum);
+    my ($a, $b, $c, $d, $e, $f) = (1, 2, 3, 4, 5, 6);
+    my $six = func () { return $a + $b + $c + $d + $e + $f; }; push(@o, $six->());       # more than four
+    my @subs = (); foreach my $i (0 .. 7) { push(@subs, func () { return $i; }); } push(@o, join(":", map { $_->(); } @subs));
+    my $total = 0; foreach my $i (0 .. 9) { my $add = func () { $total += $i; }; $add->(); } push(@o, $total);
+    my $r = \&plain; my $r2 = $r; $r = undef; push(@o, $r2->(3) . " " . plain(3));
+    my $k = counter(6); my $copy = clone($k); my $one = $k->(); my $two = $k->(); push(@o, $one . " " . $two . " " . $copy->());
+    push(@o, "[" . Wrapped::new("Wrapped")->run(1) . "]");
+    my $x = 0; for (my $i = 0; $i < 1000; $i++) { my $g = func ($y) { return $x + $y + $i; }; $x = $g->(0); } push(@o, $x);
+    # on several threads
+    my @t = (); foreach my $n (1 .. 4) { push(@t, async::spawn(func () { my $s = 0; for (my $i = 0; $i < 500; $i++) { my $h = func () { return $i * $n; }; $s += $h->() % 2; } return $s; })); }
+    my $ts = 0; foreach my $t (@t) { $ts += (await $t) >= 0 ? 10 : 0; } push(@o, $ts);
+    my $self; $self = func () { $self = undef; return defined($self) ? "def" : "undef-ok"; }; push(@o, $self->());
+    say(join(" | ", @o));
+    return 0;
+}

@@ -641,16 +641,29 @@ static void jb_put_utf8(JsonB *b, unsigned int cp) {
     }
 }
 
-/* Parse a JSON string body (opening quote consumed) into a fresh buffer.
- * Returns 1 and fills out/out_len on success (caller frees), 0 on error. */
-static int jp_string(JsonP *p, char **out, size_t *out_len) {
+/* Parse a JSON string body (opening quote consumed). Returns 1 on success,
+ * 0 on error. The text is OUT / OUT_LEN (not NUL-terminated): part of the
+ * input when it has no escapes, else a buffer the caller frees (OWN). */
+static int jp_string(JsonP *p, const char **out, size_t *out_len, char **own) {
     JsonB b = {0};
+    *own = NULL;
     while (p->pos < p->len) {
+        /* up to the next quote, escape or control character */
+        size_t run = p->pos;
+        while (run < p->len && !jb_esc_tab[(unsigned char)p->s[run]]) run++;
+        size_t n = run - p->pos;
+        if (run < p->len && p->s[run] == '"' && !b.buf && !b.oom) {
+            *out = p->s + p->pos; *out_len = n;
+            p->pos = run + 1;
+            return 1;
+        }
+        if (n > 0) jb_put(&b, p->s + p->pos, n);
+        p->pos = run;
+        if (run >= p->len) break;
         char c = p->s[p->pos++];
         if (c == '"') {
             if (b.oom) { free(b.buf); return 0; }
-            if (!b.buf) { b.buf = malloc(1); if (!b.buf) return 0; }
-            b.buf[b.len] = '\0';
+            *own = b.buf;
             *out = b.buf; *out_len = b.len;
             return 1;
         }
@@ -697,12 +710,9 @@ static int jp_string(JsonP *p, char **out, size_t *out_len) {
                     return 0;
             }
         } else {
-            if ((unsigned char)c < 0x20) {
-                jp_set_err("Unescaped control character in JSON string", p->pos);
-                free(b.buf);
-                return 0;
-            }
-            jb_putc(&b, c);
+            jp_set_err("Unescaped control character in JSON string", p->pos);
+            free(b.buf);
+            return 0;
         }
     }
     jp_set_err("Unterminated JSON string", p->pos);
@@ -730,13 +740,13 @@ static StradaValue* jp_value(JsonP *p, int depth) {
             jp_ws(p);
             if (p->pos >= p->len || p->s[p->pos] != '"') { jp_set_err("Expected object key string", p->pos); p->err = 1; break; }
             p->pos++;
-            char *key; size_t klen;
-            if (!jp_string(p, &key, &klen)) { p->err = 1; break; }
+            const char *key; char *kown; size_t klen;
+            if (!jp_string(p, &key, &klen, &kown)) { p->err = 1; break; }
             jp_ws(p);
-            if (p->pos >= p->len || p->s[p->pos] != ':') { jp_set_err("Expected ':' after object key", p->pos); free(key); p->err = 1; break; }
+            if (p->pos >= p->len || p->s[p->pos] != ':') { jp_set_err("Expected ':' after object key", p->pos); free(kown); p->err = 1; break; }
             p->pos++;
             StradaValue *val = jp_value(p, depth + 1);
-            if (p->err) { free(key); break; }
+            if (p->err) { free(kown); break; }
             StradaValue *ksv = jp_make_str_sv(key, klen);
             StradaValue **slot = strada_hv_fetch_lvalue_sv_key(hv_sv, ksv, 1);
             if (slot) {
@@ -746,7 +756,7 @@ static StradaValue* jp_value(JsonP *p, int depth) {
                 strada_decref(val ? val : strada_new_undef());
             }
             strada_decref(ksv);
-            free(key);
+            free(kown);
             jp_ws(p);
             if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
             if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; return strada_ref_create_take(hv_sv); }
@@ -780,10 +790,10 @@ static StradaValue* jp_value(JsonP *p, int depth) {
 
     if (c == '"') {
         p->pos++;
-        char *str; size_t slen;
-        if (!jp_string(p, &str, &slen)) { p->err = 1; return NULL; }
+        const char *str; char *own; size_t slen;
+        if (!jp_string(p, &str, &slen, &own)) { p->err = 1; return NULL; }
         StradaValue *sv = jp_make_str_sv(str, slen);
-        free(str);
+        free(own);
         return sv;
     }
 

@@ -6336,6 +6336,29 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     that gives undef makes the container and calls STORE. `deref_tied_scalar` in the runtime
     is asked only where no container was found. Test `tied_scalar_holding_a_reference`.
 
+- **Compiled performance round (2026-12-31, the user's request)**: closures -23%, hotpaths
+  -15%, json -12%, array_hash -10%, strings -6%, interp -6%, exceptions -5%, data -5%
+  instructions; a page of a Gelato / Template / Nesso application -7%. Runtime and lib/JSON
+  only. What the application needed, no benchmark had shown: profile a real program too.
+  - **Texts of 33 to 123 bytes** come from free lists by block size (`ss_block_size`,
+    `ss_block_new`); up to 32 bytes were pooled before. The list is found from the length
+    alone, so code that makes a text longer in place must check that the block holds
+    `ss_block_size(new length)` (`strada_str_append_in_place`). Allocate a `StradaString`
+    only through `ss_block_new`.
+  - **A closure is one block**: record, capture pointers, mode bytes (`closure_record_new`,
+    `closure_record_free`), reused up to four captures. `one_block` in the record says so;
+    a record that other C code allocated piece by piece is freed that way.
+  - **Pending releases** (`strada_cleanup_push*`) keep a thread's state in one record,
+    `strada_pc`, so a push works out one thread-local address: 45 instructions to 17, about
+    10,000 pushes a page. The rare path is a function of its own (`strada_pc_push_slow`):
+    without that every push makes a stack frame. The in-flight stack likewise.
+  - `strada_fast_itoa` writes two digits at a time; `strada_hash_more` hashes four bytes at a
+    time (same djb2 value); `"name" . $i` as a key is written straight into the key buffer.
+  - lib/JSON takes a string without escapes from the input (`jp_string`: text, and a buffer
+    to free only when there was an escape).
+  - Tests: `string_sizes_reuse`, `closure_records`, `json_strings_from_input`, leak test
+    `test_reused_blocks`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

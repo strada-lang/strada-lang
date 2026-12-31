@@ -1,0 +1,19 @@
+# EXPECT: ||a|"|"a|a"b|ab"|a\/b|é|é|😀|x😀y|tab	x|A|0 ; Unterminated Unescaped Invalid Unterminated Invalid Unterminated ; v1 v2 last {} ; 300 1
+# The text of a JSON string without escapes is taken from the input itself.
+use lib "lib";
+use JSON;
+package main;
+func bad($t) { my $v = JSON::decode($t); return defined($v) ? "accepted" : JSON::last_error() =~ /(Unterminated|Unescaped|Invalid)/ ? "" . $1 : "?"; }
+func main() int {
+    my $q = chr(34); my $bs = "\\";
+    my @in = ("", "", "a", $bs . $q, $bs . $q . "a", "a" . $bs . $q . "b", "ab" . $bs . $q, "a" . $bs . $bs . $bs . "/b", "é", $bs . "u00e9",
+        $bs . "ud83d" . $bs . "ude00", "x" . $bs . "ud83d" . $bs . "ude00y", "tab" . $bs . "tx", $bs . "u0041", "0");
+    my $list = JSON::decode("[" . join(", ", map { $q . $_ . $q; } @in) . "]");
+    my $o = JSON::decode("{" . $q . "a" . $q . ":" . $q . "v1" . $q . "," . $q . "b" . $bs . "n" . $q . " : " . $q . "v2" . $q . ","
+        . $q . "d" . $q . ":1," . $q . "d" . $q . ":" . $q . "last" . $q . "," . $q . $q . ":{}}");
+    my $long = "z" x 300; my $l = JSON::decode($q . $long . $q);
+    my $copy = $o->{"a"}; $copy .= "!";
+    say(join("|", @{$list}) . " ; " . join(" ", bad($q . "abc"), bad($q . "a\nb" . $q), bad($q . "a" . $bs . "qb" . $q), bad($q . "a" . $bs), bad($q . $bs . "u12G4" . $q), bad("{" . $q . "k"))
+        . " ; " . $o->{"a"} . " " . $o->{"b\n"} . " " . $o->{"d"} . " " . JSON::encode($o->{""}) . " ; " . length($l) . " " . ($l eq $long ? 1 : 0));
+    return 0;
+}
