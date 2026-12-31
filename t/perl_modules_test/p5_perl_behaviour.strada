@@ -43,5 +43,9 @@ func main() int {
     P5::sym_set("Txt::VERSION", "1.5"); show(P5::class_version("Txt"), P5::class_version("Txt", 1.2));
     try { P5::class_version("Txt", 2); } catch ($e) { show($e =~ s/ at .*//sr); }
     show(P5::meth("new", "Txt") ? "made" : "no", length($P5::format_break), ref(P5::code("Exporter::import")));
+    P5::eval_string("package Mk::A;\nuse base qw(Txt);\nour \$VERSION = '3';\n1;\nsub what { return 'it\\'s' }\nsub Fields { return ('a') }\nsub a { \$_[0]->{a} }");
+    P5::eval_string("package Mk::B; our \@ISA = ('Mk::A'); sub Fields { return (\$_[0]->SUPER::Fields, 'b', 'c') }");
+    my $mk = bless({ a => 5 }, "Mk::B"); show($mk->what(), $mk->a(), join(",", $mk->Fields()), P5::class_version("Mk::A"), $mk->isa("Mk::A") ? "isa" : "no");
+    try { P5::eval_string("package Mk::C; sub x { system('ls') }"); } catch ($e) { show("refused"); }
     return 0;
 }

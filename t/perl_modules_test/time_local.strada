@@ -16,5 +16,7 @@ func main() int {
     say(join(" ", timelocal_modern(0, 0, 12, 15, 6, 2024), timelocal_posix(0, 0, 12, 15, 6, 124), timelocal_nocheck(0, 0, 36, 15, 6, 2024)));
     my scalar $l = core::localtime(timelocal(5, 6, 7, 8, 9, 2010));
     say(join(",", $l->{"sec"}, $l->{"min"}, $l->{"hour"}, $l->{"mday"}, $l->{"mon"}, $l->{"year"}));
+    # what localtime gives behind the year is ignored
+    say(timegm(1, 2, 3, 4, 5, 2020, 6, 7, 8));
     return 0;
 }

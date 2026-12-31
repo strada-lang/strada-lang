@@ -1159,6 +1159,8 @@ func parser_at_term_start(scalar $parser) int {
         # a word: a call, a constant, another operator -- but not `x`
         # (repetition) and not a low-precedence logical word
         my str $tw = "" . parser_current($parser)->{"value"};
+        # print x(3);   a function named x
+        if ($tw eq "x" && "" . parser_peek($parser)->{"type"} eq "LPAREN") { return 1; }
         if ($tw eq "x" || $tw eq "or" || $tw eq "and" || $tw eq "xor" || $tw eq "not" ||
             $tw eq "eq" || $tw eq "ne" || $tw eq "lt" || $tw eq "gt" || $tw eq "le" ||
             $tw eq "ge" || $tw eq "cmp") {
@@ -2694,6 +2696,8 @@ func parse_primary_interp_string(scalar $parser, scalar $tok) scalar {
     my int $i = 0;
     while ($i < $num_vars) {
         my str $vname = $vars->[$i];
+        # (the lexer names $STDOUT that way)
+        if ($vname eq "STDIN" || $vname eq "STDOUT" || $vname eq "STDERR") { $vname = $vname . "__v"; }
         my scalar $interp_node = 0;
         if (parser_is_simple_ident($vname) == 1) {
             $interp_node = ast_new_variable($vname, "$");

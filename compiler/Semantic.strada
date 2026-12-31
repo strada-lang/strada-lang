@@ -38,6 +38,9 @@ func semantic_error(scalar $ctx, str $msg, int $line) void {
     if ($ctx->{"types_only"} == 1 && $ctx->{"in_type_diag"} != 1) { return; }
     my str $fname = $ctx->{"cur_file"};
     my str $full = "";
+    # $STDOUT is named STDOUT__v inside the compiler
+    my int $stdv = index($msg, "__v'");
+    if ($stdv > 6 && index(substr($msg, $stdv - 6, 6), "STD") >= 0) { $msg = substr($msg, 0, $stdv) . substr($msg, $stdv + 3, length($msg) - $stdv - 3); }
     # a node without a line of its own: the statement it is in
     if ($line <= 0 && is_valid_node($ctx->{"current_func"}) == 1) { $line = $ctx->{"cur_stmt_line"} + 0; }
     if (length($fname) > 0 && $line > 0) {

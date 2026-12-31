@@ -4377,6 +4377,10 @@ func lex_hd_find_line_end(str $source, int $src_len, int $scan_pos) scalar {
 func lex_next_token_ident_start(scalar $lexer, int $token_line, int $saved_after_member_arrow, int $saved_after_arrow, int $saved_after_sigil) scalar {
     my str $text = lex_read_identifier($lexer);
 
+    # $STDOUT is a variable of its own: the parser gives the bareword handle
+    # STDOUT the name "STDOUT"
+    if ($saved_after_sigil == 1 && ($text eq "STDIN" || $text eq "STDOUT" || $text eq "STDERR")) { $text = $text . "__v"; }
+
     # Check for quote-like operators: qw(), q(), qq()
     # Skip after sigils ($q, @q, %q), arrows/namespaces ($obj->q(), Pkg::q()),
     # or value-ending tokens (binary expression position).
@@ -4787,7 +4791,8 @@ func lex_next_token(scalar $lexer) scalar {
     if ($code == 'm' && $saved_after_arrow == 0 && $saved_after_sigil == 0 && "" . $lexer->{"prev_tt"} eq "RBRACE") {
         # } m{a} and ...;   and   map { ... } m/a/g
         my int $mb = char_at($lexer->{"source"}, $lexer->{"pos"} + 1);
-        if ($mb == '{' || $mb == '/') {
+        my int $mb2 = char_at($lexer->{"source"}, $lexer->{"pos"} + 2);
+        if ($mb == '{' || $mb == '/' || ($mb == '!' && $mb2 != '=' && $mb2 != '~')) {
             $lexer->{"after_value"} = 0;
             $lexer->{"expect_regex"} = 1;
         }

@@ -35,4 +35,10 @@ iso-8859-1 [e9] [e9] ISO-8859-1
 UTF-8UTF-8US-ASCIIwindows-1252UTF-16LE
 20ac,fffd,201a,192,201e,2026,2020,2021,2c6,2030,160,2039,152,fffd,17d,fffd,fffd,2018,2019,201c,201d,2022,2013,2014,2dc,2122,161,203a,153,fffd,17e,178
 256 cp1252 round trip
+iso-8859-2 a4,106,107,144 round trip ISO-8859-2
+cp1251 a4,416,436,441 round trip windows-1251
+koi8-r 2553,444,424,42f round trip KOI8-R
+cp437 f1,255e,b5,b1 round trip IBM437
+iso-8859-15 20ac,c6,e6,f1 round trip ISO-8859-15
+cp1250 a4,106,107,144 round trip windows-1250
 --- stderr ---

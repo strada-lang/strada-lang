@@ -1,4 +1,5 @@
 package Encode;
+use Encode::Byte;
 version "1.0.0";
 
 # Encode - convert between character strings and encoded bytes, compatible
@@ -14,8 +15,11 @@ version "1.0.0";
 #   $enc->name(); $enc->mime_name(); $enc->encode($text); $enc->decode($bytes);
 #
 # Encodings: UTF-8 (also utf8, utf-8-strict), iso-8859-1 (latin1), ascii
-# (US-ASCII), cp1252 (windows-1252), UTF-16, UTF-16BE, UTF-16LE, UTF-32,
-# UTF-32BE, UTF-32LE. Names are matched without regard to letter case.
+# (US-ASCII), UTF-16, UTF-16BE, UTF-16LE, UTF-32, UTF-32BE, UTF-32LE, and the
+# one-byte encodings iso-8859-2 to iso-8859-16, cp1250 to cp1258 (windows-...),
+# the DOS code pages (cp437, cp850, cp866 ...), koi8-r and koi8-u.
+# None of the Asian multi-byte encodings.
+# Names are matched without regard to letter case.
 # UTF-16 and UTF-32 write a byte order mark and big-endian data, and read
 # either order by the mark (big-endian without one).
 #
@@ -66,6 +70,21 @@ private func canon(scalar $name) str {
     if ($n eq "utf-32" || $n eq "utf32") { return "UTF-32"; }
     if ($n eq "utf-32be" || $n eq "utf32be") { return "UTF-32BE"; }
     if ($n eq "utf-32le" || $n eq "utf32le") { return "UTF-32LE"; }
+    if ($n =~ /^iso-?8859-?(\d+)$/) { $n = "iso-8859-" . $1; }
+    elsif ($n =~ /^(?:windows|cp|ibm)-?(\d+)$/) { $n = "cp" . $1; }
+    elsif ($n =~ /^koi8-?([ru])$/) { $n = "koi8-" . $1; }
+    elsif ($n =~ /^latin-?(\d+)$/) {
+        my array @l = (0, 1, 2, 3, 4, 9, 10, 13, 14, 15, 16);
+        my int $i = int($1);
+        if ($i >= 1 && $i <= 10) { $n = "iso-8859-" . $l[$i]; }
+    }
+    elsif ($n eq "cyrillic") { $n = "iso-8859-5"; }
+    elsif ($n eq "arabic") { $n = "iso-8859-6"; }
+    elsif ($n eq "greek") { $n = "iso-8859-7"; }
+    elsif ($n eq "hebrew") { $n = "iso-8859-8"; }
+    elsif ($n eq "thai" || $n eq "tis620") { $n = "iso-8859-11"; }
+    elsif ($n eq "wincyrillic") { $n = "cp1251"; }
+    if (Encode::Byte::high($n) ne "") { return $n; }
     return "";
 }
 
@@ -94,11 +113,20 @@ private func code_points(str $s) array {
     return @cp;
 }
 
-# Code points 0x80..0x9f of cp1252 (0 = not assigned)
-private func cp1252_high() array {
-    my array @t = (0x20ac, 0, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0, 0x17d, 0,
-        0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0, 0x17e, 0x178);
-    return @t;
+# Code points 0x80..0xff of a one-byte encoding (0 = not assigned)
+private func byte_high(str $enc) array {
+    if ($enc eq "cp1252") {
+        my array @t = (0x20ac, 0, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0, 0x17d, 0,
+            0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0, 0x17e, 0x178);
+        for (my int $c = 0xA0; $c < 0x100; $c++) { push(@t, $c); }
+        return @t;
+    }
+    my array @u = core::unpack("n*", core::pack("H*", Encode::Byte::high($enc)));
+    return @u;
+}
+
+private func one_byte(str $enc) int {
+    return $enc eq "cp1252" || Encode::Byte::high($enc) ne "" ? 1 : 0;
 }
 
 # 1 for a code point Unicode reserves as a noncharacter
@@ -159,13 +187,13 @@ private func encode_as(str $enc, str $text, int $check) str {
                 Encode::utf8_bytes_of($c, \@out);
             }
         }
-    } elsif ($enc eq "iso-8859-1" || $enc eq "ascii" || $enc eq "cp1252") {
-        my int $limit = $enc eq "ascii" ? 0x80 : 0x100;
+    } elsif ($enc eq "iso-8859-1" || $enc eq "ascii" || Encode::one_byte($enc) == 1) {
+        my int $limit = $enc eq "iso-8859-1" ? 0x100 : 0x80;
         my hash %high = ();
-        if ($enc eq "cp1252") {
-            my array @t = Encode::cp1252_high();
+        if ($enc ne "iso-8859-1" && $enc ne "ascii") {
+            my array @t = Encode::byte_high($enc);
             my int $i = 0;
-            while ($i < 32) {
+            while ($i < 128) {
                 if ($t[$i] != 0) {
                     $high{"" . $t[$i]} = 0x80 + $i;
                 }
@@ -174,14 +202,10 @@ private func encode_as(str $enc, str $text, int $check) str {
         }
         foreach my $c (@cp) {
             my int $b = -1;
-            if ($enc eq "cp1252") {
-                if ($c < 0x80 || ($c >= 0xA0 && $c < 0x100)) {
-                    $b = $c;
-                } elsif (exists($high{"" . $c})) {
-                    $b = $high{"" . $c};
-                }
-            } elsif ($c < $limit) {
+            if ($c < $limit) {
                 $b = $c;
+            } elsif (exists($high{"" . $c})) {
+                $b = $high{"" . $c};
             }
             if ($b < 0) {
                 if ($check == 1) {
@@ -388,14 +412,14 @@ private func decode_as(str $enc, str $bytes_in, int $check) str {
                 push(@cp, $c);
             }
         }
-    } elsif ($enc eq "cp1252") {
-        my array @t = Encode::cp1252_high();
+    } elsif (Encode::one_byte($enc) == 1) {
+        my array @t = Encode::byte_high($enc);
         foreach my $c (@b) {
-            if ($c >= 0x80 && $c < 0xA0) {
+            if ($c >= 0x80) {
                 my int $u = $t[$c - 0x80];
                 if ($u == 0) {
                     if ($check == 1) {
-                        die(sprintf("cp1252 \"\\x%02X\" does not map to Unicode", $c));
+                        die(sprintf("%s \"\\x%02X\" does not map to Unicode", $enc, $c));
                     }
                     $u = 0xFFFD;
                 }
@@ -472,7 +496,7 @@ func resolve_alias(scalar $name) scalar {
 # encodings() - the canonical names of the encodings this module has
 func encodings() array {
     my array @e = ("ascii", "cp1252", "iso-8859-1", "utf-8-strict", "utf8",
-        "UTF-16", "UTF-16BE", "UTF-16LE", "UTF-32", "UTF-32BE", "UTF-32LE");
+        "UTF-16", "UTF-16BE", "UTF-16LE", "UTF-32", "UTF-32BE", "UTF-32LE", Encode::Byte::names());
     return @e;
 }
 
@@ -493,12 +517,13 @@ func name(scalar $self) str {
     return $self->{"name"};
 }
 
-func mime_name(scalar $self) str {
+func mime_name(scalar $self) scalar {
     my str $n = $self->{"name"};
     if ($n eq "utf8" || $n eq "utf-8-strict") { return "UTF-8"; }
     if ($n eq "iso-8859-1") { return "ISO-8859-1"; }
     if ($n eq "ascii") { return "US-ASCII"; }
     if ($n eq "cp1252") { return "windows-1252"; }
+    if (Encode::Byte::high($n) ne "") { return Encode::Byte::mime($n); }
     return $n;
 }
 

@@ -6280,6 +6280,19 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   removed or changed breaks programs converted earlier. Test:
   `t/perl_modules_test/p5_perl_behaviour`.
 
+- **`my $x = C ? splice(...) : Y` (2026-12-31)** is the last element removed and
+  `C ? reverse(...) : Y` the text reversed, on both backends; both were the list
+  (`ast_tern_scalar_branch`). Test `ternary_splice_one_value`.
+- `$STDOUT`, `$STDIN`, `$STDERR` are variables of their own beside the handles (a
+  file-level one did not compile): the lexer names them `STDOUT__v`. Test
+  `variable_named_like_a_handle`. `print x(3)` calls a function named `x` (test
+  `print_function_named_x`); `m!...!` starts a pattern after a `}`.
+- `Time::Local` functions ignore what follows the year (`timegm(localtime $t)`).
+  `Encode` knows the one-byte encodings (iso-8859-2..16, cp125x, DOS code pages,
+  koi8-r / u; tables in `lib/Encode/Byte.strada`, made from Perl's).
+  `P5::eval_class` makes a class from a text that holds only parents, constants and
+  accessors; `P5::tzname`; `P5::URI` gives URI objects Perl's `""` and `==`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

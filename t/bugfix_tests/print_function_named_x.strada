@@ -1,0 +1,16 @@
+# EXPECT: 3!|3.|ab ab |z|ok
+# `print x(3)` without parentheses calls the function x (it was a parse
+# error); a pattern m!...! may follow a block's "}" as m{...} and m/.../ did.
+func x { return $_[0]; }
+func main() int {
+    print x(3), "!|";
+    print STDOUT x(3), ".|";
+    print "ab " x (2);
+    my @l;
+    push @l, x("z");
+    print "|", @l, "|";
+    $_ = "end";
+    if (1) { my $n = 1; }
+    m!^e! && print "ok";
+    return 0;
+}

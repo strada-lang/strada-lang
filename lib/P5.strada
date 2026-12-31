@@ -105,6 +105,9 @@ func eval_string($t) {
     my $want = wantarray();
     $P5::err = "";
     if (!defined($t) || $t =~ /^\s*$/) { return; }
+    my $n = P5::eval_name($t);
+    if ($n) { return $n->[0]; }
+    if ($t =~ /^\s*(?:#[^\n]*\n\s*)*package\s+[A-Za-z_][\w:]*\s*;/ && P5::eval_class($t)) { return 1; }
     if (!defined($want) && $t =~ /^\s*(?:my\s*|our\s*)?[\$\@%]/) { P5::unsupported("eval of a string"); }
     my @l = P5::read_data($t);
     if ($want) { return @l; }
@@ -116,6 +119,89 @@ func eval_one($t) {
     if (P5::rd_next(\%p) ne "") { P5::unsupported("eval of a string"); }
     return $v;
 }
+# A text that is no code but names something: "require Some::Module",
+# "\\&Pkg::name", "\\@Pkg::list", "qr/.../i". [VALUE], or undef
+func eval_name($t) {
+    if ($t =~ /^\s*(?:require|use)\s+([A-Za-z_]\w*(?:::\w+)*)\s*(?:\(\s*\))?\s*;?\s*(?:1\s*;?\s*)?$/) {
+        my $m = $1;
+        if ($m =~ /^(?:re|utf8|strict|warnings|feature|mro|overload|vars|integer|bytes)$/) { return [1]; }
+        my $ok = P5::eval(func { P5::load($m); return 1; });
+        return [$ok];
+    }
+    if ($t =~ /^\s*\\\s*([&\@%])\{?((?:\w+::)+\w+)\}?\s*;?\s*$/) {
+        my ($s, $f) = ($1, $2);
+        return [$s eq "&" ? P5::code($f) : $s eq "@" ? P5::sym_array($f) : P5::sym_hash($f)];
+    }
+    if ($t =~ /^\s*qr\s*([\/!|{])(.*)([\/!|}])([a-z]*)\s*;?\s*$/s) {
+        my ($o, $p, $c, $f) = ($1, $2, $3, $4);
+        if ($c ne ($o eq "{" ? "}" : $o) || $f !~ /^[imsxnaulp]*$/ || $p =~ /(?<!\\)[\$\@][A-Za-z_{]/) { return undef; }
+        $f =~ s/[aulp]//g;
+        return [P5::eval(func { return qr/(?^${f}:${p})/; })];
+    }
+    return undef;
+}
+
+# A class written as a text that holds nothing but its name, its parents, a
+# version and functions that give a constant, a field or the parent's list:
+# what Exception::Class and its like make. 1 when it was made; nothing is
+# done when the text has anything else in it.
+func eval_class($t) {
+    my @do = ();
+    my $pk = "";
+    my $re = "";
+    $t =~ s/^\s*#[^\n]*$//gm;
+    while ($t =~ /\S/) {
+        $t =~ s/^\s+//;
+        if ($t =~ s/^package\s+(\w+(?:::\w+)*)\s*;//) { $pk = $1; next; }
+        if ($pk eq "") { return 0; }
+        my $p = $pk;
+        if ($t =~ s/^(?:;|1\s*;|1\s*$|(?:use|no)\s+(?:strict|warnings)\b[^;]*;)//) { next; }
+        if ($t =~ s/^(?:use\s+(?:base|parent)\s+(?:-norequire\s*,\s*)?|our\s+\@ISA\s*=\s*)(?:qw\s*\(([\w:\s]*)\)|\(?\s*(["'])([\w:]+)\2\s*\)?)\s*;//) {
+            my @w = split(" ", $1 // $3);
+            push(@do, func { P5::isa_add($p, @w); });
+            next;
+        }
+        if ($t =~ s/^our\s+\$(\w+)\s*(?:\|\||\/\/)?=\s*(?:'([^'\\]*)'|"([^"\\\$\@]*)"|([\d.]+))\s*;//) {
+            my $n = $1;
+            my $v = $2 // $3 // $4;
+            push(@do, func { P5::sym_set($p . "::" . $n, $v); });
+            next;
+        }
+        if (!($t =~ s/^sub\s+(\w+)\s*\{\s*(?:return\b\s*)?//)) { return 0; }
+        my $n = $1;
+        my $f = undef;
+        if ($t =~ s/^'((?:[^'\\]|\\.)*)'\s*;?\s*\}//s) {
+            my $v = $1;
+            $v =~ s/\\([\\'])/$1/g;
+            $f = func { return $v; };
+        } elsif ($t =~ s/^(-?\d+(?:\.\d+)?|undef|)\s*;?\s*\}//) {
+            my $v = $1;
+            $f = $v eq "" ? func { return; } : $v eq "undef" ? func { return undef; } : func { return $v + 0; };
+        } elsif ($t =~ s/^\$_\[0\]\s*(?:->)?\s*\{\s*(["']?)(\w+)\1\s*\}\s*;?\s*\}//) {
+            my $k = $2;
+            $f = func { return $_[0]->{$k}; };
+        } elsif ($t =~ s/^(\()?\s*(?:\$_\[0\]|shift(?:\(\s*\))?)\s*->\s*SUPER::(\w+)(?:\(\s*\))?\s*,?\s*(?:our\s+%(\w+)|((?:'\w+'\s*,?\s*)*))\s*(\))?\s*;?\s*\}//) {
+            my ($o, $m, $h, $w, $c) = ($1, $2, $3, $4, $5);
+            if (defined($o) != defined($c)) { return 0; }
+            my @w = split(/\W+/, ($w // "") =~ s/^\W+//r);
+            $f = func {
+                my $s = P5::super_code($p, $m);
+                if (!$s) { die("Can't locate object method \"" . $m . "\" via package \"" . $p . "\"\n"); }
+                my @l = $s->($_[0]);
+                if (defined($h)) { push(@l, %{P5::sym_hash($p . "::" . $h)}); }
+                push(@l, @w);
+                return @l;
+            };
+        } elsif ($t =~ s/^\(\s*((?:'\w+'\s*,?\s*)*)\)\s*;?\s*\}//) {
+            my @w = split(/\W+/, $1 =~ s/^\W+//r);
+            $f = func { return @w; };
+        } else { return 0; }
+        push(@do, func { P5::glob_set($p . "::" . $n, $f); });
+    }
+    foreach my $x (@do) { $x->(); }
+    return 1;
+}
+
 func eval_text($t) { my @l = P5::read_data($t); return $l[-1]; }
 
 func read_data($t) {
@@ -385,8 +471,15 @@ func overridable { my $pk = shift; foreach my $n (@_) { $P5::subs_over{$pk . "::
 func override($o, $n, $pk) {
     if (!defined($o) || !$P5::subs_dyn{$n}) { return undef; }
     my $k = ref($o) ne "" ? ref($o) : $o;
-    if ($P5::subs_dynset{$pk . "::" . $n}) { return $P5::subs_code{$pk . "::" . $n}; }
-    return P5::dyn_method($k, $n, $pk);
+    # (the class of the object may have a nearer one)
+    my $d = $k =~ /^\w+(?:::\w+)*$/ ? P5::dyn_method($k, $n, $pk) : undef;
+    return $d // ($P5::subs_dynset{$pk . "::" . $n} ? $P5::subs_code{$pk . "::" . $n} : undef);
+}
+
+# $self->SUPER::NAME in the package PK, where NAME may be made at run time
+func super_code($pk, $n) {
+    foreach my $p (@{$P5::subs_isa{$pk} // []}) { my $r = P5::find_code($p, $n); if ($r) { return $r; } }
+    return undef;
 }
 
 # the function NAME made while the program runs, for the class K; the one of
@@ -457,6 +550,57 @@ func code($f, $pkg = "main") {
     return func { if (!$P5::subs_code{$f}) { die("Undefined subroutine &" . $f . " called\n"); } return $P5::subs_code{$f}->(@_); };
 }
 
+# the full name of a function: the one it was defined under or given
+our %sub_names;
+func subname($f) {
+    if (ref($f) ne "CODE") { die("Not a subroutine reference\n"); }
+    my $a = core::refaddr($f);
+    if ($P5::sub_names{$a} && $P5::sub_names{$a}->[1] == $f) { return $P5::sub_names{$a}->[0]; }
+    my @n = grep { ref($P5::subs_code{$_}) eq "CODE" && $P5::subs_code{$_} == $f } keys(%P5::subs_code);
+    @n = sort(@n);
+    return scalar(@n) ? $n[0] : "main::__ANON__";
+}
+func set_subname($n, $f) {
+    if ($n !~ /::/) { $n = "main::" . $n; }
+    my $g = func { return $f->(@_); };
+    $P5::sub_names{core::refaddr($g)} = [$n, $g];
+    return $g;
+}
+
+# a text as Perl code: "a\tb\$c"
+func perlstring($s) {
+    if (!defined($s)) { return "0"; }
+    my $o = "";
+    foreach my $c (split(//, "" . $s)) {
+        my $n = ord($c);
+        if ($c =~ /["\\\$\@]/) { $o .= "\\" . $c; }
+        elsif ($c eq "\n") { $o .= "\\n"; }
+        elsif ($c eq "\t") { $o .= "\\t"; }
+        elsif ($c eq "\r") { $o .= "\\r"; }
+        elsif ($n > 255) { $o .= sprintf("\\x{%x}", $n); }
+        elsif ($n < 32 || $n > 126) { $o .= sprintf("\\%03o", $n); }
+        else { $o .= $c; }
+    }
+    return "\"" . $o . "\"";
+}
+
+# the part of the module B that programs ask for: the name and the package of
+# a function
+# POSIX::tzname: the names of the time zone, normal and summer time
+func tzname {
+    my $y = (P5::localtime(core::time()))[5];
+    my @n = ("", "");
+    foreach my $m (0, 6) {
+        my $t = P5::mktime(0, 0, 12, 1, $m, $y);
+        my @l = P5::localtime($t);
+        $n[$l[8] ? 1 : 0] = core::strftime("%Z", $t);
+    }
+    if ($n[1] eq "") { $n[1] = $n[0]; }
+    return @n;
+}
+
+func svref_2object($r) { return bless({ r => $r }, "P5::B"); }
+
 func has_code($f) { if (!defined($f)) { return ""; } if (ref($f) ne "") { return 1; } if ($f !~ /::/) { $f = "main::" . $f; } return $P5::subs_code{$f} ? 1 : ""; }
 
 # charnames::string_vianame: there is no table of the names here
@@ -491,6 +635,23 @@ func sym_hash($f) {
 func is_bytes($s, $quiet = 0) {
     if (defined($s) && length($s) != core::byte_length($s) && $s =~ /[^\x{00}-\x{ff}]/) { if ($quiet) { return ""; } P5::die("Wide character in subroutine entry"); }
     return 1;
+}
+
+# *{"NAME"}{THING}: what the name stands for, or undef
+func glob_slot($f, $what, $pkg = "main") {
+    $f = "" . $f;
+    $f =~ s/^\*//;
+    if ($f !~ /::/) { $f = $pkg . "::" . $f; }
+    $f =~ s/^::/main::/;
+    if ($f !~ /^(.*)::(\w+)$/) { return undef; }
+    my ($pk, $n) = ($1, $2);
+    if ($what eq "NAME") { return $n; }
+    if ($what eq "PACKAGE") { return $pk; }
+    if ($what eq "CODE") { return $P5::subs_code{$f}; }
+    if ($what eq "ARRAY") { return $n eq "ISA" ? P5::sym_array($f) : core::global_get($pk . "::\@" . $n); }
+    if ($what eq "HASH") { return core::global_get($pk . "::%" . $n); }
+    my $v = P5::sym_get($f);
+    return \$v;
 }
 
 # %{"PACKAGE::"} as a list: the names in the package, "Name::" for a package
@@ -1050,11 +1211,21 @@ func can($o, $m) {
     return P5::can_base($o, $m);
 }
 
+# the function NAME that the class or a parent of it was converted with
+func find_code($c, $m) {
+    my $f = $P5::subs_code{$c . "::" . $m};
+    if ($f) { return $f; }
+    foreach my $p (@{$P5::subs_isa{$c} // []}) { my $r = P5::find_code($p, $m); if ($r) { return $r; } }
+    return undef;
+}
+
 # $self->SUPER::can(NAME) in a can() of a class of its own
 func can_base($o, $m) {
     if (!defined($o) || (ref($o) ne "" && !defined(blessed($o))) || ref($o) eq "" && $o eq "") { return undef; }     # (eq would call an overloaded "")
     my $d = P5::dyn_method(ref($o) ne "" ? ref($o) : $o, $m);
     if ($d) { return $d; }
+    my $k = P5::find_code(ref($o) ne "" ? ref($o) : $o, $m);
+    if ($k) { return $k; }
     if (!$o->can($m)) { if ($m =~ /^\w+$/ && $o->can($m . "_") && $m =~ /^(?:bool|str|int|num|scalar|array|hash|void|dynamic|char|byte|float|double|q|qq|qw|qr|m|s|y|tr)$/) { $m .= "_"; } else { return undef; } }
     return func { my $x = shift; return $x->$m(@_); };
 }
@@ -1070,15 +1241,18 @@ func frame_sub($i) {
     return $p . "::" . $f;
 }
 
+# the package of the code in a block { package NAME; ... } of the main program
+our $pkg;
 func caller_info($n) {
     # (calls that the P5 module passes on are not the program's)
     my $lv = 1;
     my $in = core::caller($lv);
-    while ($n > 0 && defined($in)) { $lv++; $in = core::caller($lv); if (defined($in) && P5::frame_sub($in) !~ /^P5::(?:Dynamic|dyn_|call|eval)/) { $n--; } }
+    while ($n > 0 && defined($in)) { $lv++; $in = core::caller($lv); if (defined($in) && P5::frame_sub($in) !~ /^P5::(?:Dynamic|dyn_|call|eval|undefined$)/) { $n--; } }
     my $at = core::caller($lv + 1);
-    while (defined($at) && P5::frame_sub($at) =~ /^P5::Dynamic::/) { $lv++; $at = core::caller($lv + 1); }
+    while (defined($at) && P5::frame_sub($at) =~ /^P5::(?:Dynamic::|undefined$)/) { $lv++; $at = core::caller($lv + 1); }
     if (!defined($at) || !defined($at->{"function"}) || $at->{"function"} eq "") { return (); }
-    return ($at->{"package"} // "main", $at->{"file"}, $at->{"line"}, P5::frame_sub($in));
+    my $pk = $at->{"package"} // "main";
+    return ($pk eq "main" ? $P5::pkg // "main" : $pk, $at->{"file"}, $at->{"line"}, P5::frame_sub($in));
 }
 
 func caller($n) { my @l = P5::caller_info($n); if (wantarray()) { return @l; } return $l[0]; }
@@ -1378,4 +1552,17 @@ func layout($s, $d, $n) {
     }
     return JSON::PS::encode_opts($d, { canonical => 1, allow_blessed => $s->{"blessed"} // 0, convert_blessed => $s->{"convert"} // 0 });
 }
+package P5;
+
+package P5::B;
+func GV($s) { return $s; }
+func STASH($s) { return bless({ r => $s->{"r"}, stash => 1 }, "P5::B"); }
+func NAME($s) {
+    my $n = P5::subname($s->{"r"});
+    $n =~ /^(.*)::(.*)$/;
+    return $s->{"stash"} ? $1 : $2;
+}
+func MAGIC($s) { return $s; }
+func TYPE($s) { return ref($s->{"r"}) eq "Regexp" ? "r" : ""; }
+
 package P5;

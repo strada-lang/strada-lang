@@ -2,6 +2,7 @@
 # (see P5).
 package P5::Test;
 use Test;
+use P5;
 
 # Test::More's skip(WHY, HOW_MANY); the caller leaves its block
 func skip_checks($why = "", $n = 1) {
@@ -23,6 +24,16 @@ func eq {
     if (ref($g) eq "CODE") { $g = $g->(); }
     if (ref($e) eq "CODE") { $e = $e->(); }
     if (ref($e) eq "Regexp") { return Test::like($g, $e, $n // ""); } return Test::is($g, $e, $n // "");
+}
+
+# can_ok(WHAT, NAME...), which knows the methods that were made at run time
+func can_ok {
+    my ($o, @m) = @_;
+    my $c = ref($o) ne "" ? ref($o) : $o // "";
+    my @no = grep { !P5::can($o, $_) } @m;
+    Test::ok(scalar(@no) ? 0 : 1, $c . "->can(" . (scalar(@m) == 1 ? "'" . $m[0] . "'" : "...") . ")");
+    foreach my $x (@no) { Test::diag("    " . $c . "->can('" . $x . "') failed"); }
+    return scalar(@no) ? 0 : 1;
 }
 
 func require_ok { my $m = shift; return Test::ok(1, "require " . $m . ";"); }

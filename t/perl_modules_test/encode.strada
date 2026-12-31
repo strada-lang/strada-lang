@@ -45,5 +45,9 @@ func main() int {
     say(join(",", @all));
     my str $every = decode("cp1252", core::pack("C*", 0..255));
     say(length($every) . " " . (encode("cp1252", $every) eq core::pack("C*", (0..0x80), 0x3f, (0x82..0x8c), 0x3f, 0x8e, 0x3f, 0x3f, (0x91..0x9c), 0x3f, (0x9e..255)) ? "cp1252 round trip" : "BAD"));
+    foreach my $n ("iso-8859-2", "cp1251", "koi8-r", "cp437", "iso-8859-15", "cp1250") {
+        my $t = decode($n, core::pack("C*", 0xa4, 0xc6, 0xe6, 0xf1));
+        say($n . " " . join(",", map { sprintf("%x", ord($_)) } split(//, $t)) . " " . (encode($n, $t) eq core::pack("C*", 0xa4, 0xc6, 0xe6, 0xf1) ? "round trip" : "BAD") . " " . (find_encoding($n)->mime_name() // "undef"));
+    }
     return 0;
 }

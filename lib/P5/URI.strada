@@ -1,0 +1,13 @@
+# P5::URI - gives the objects of Strada's URI the operators Perl's have: one in
+# a string is its address, == compares the objects themselves (see P5). A
+# program that uses this module runs with overloaded operators.
+package P5::URI;
+use URI;
+
+package URI;
+
+func p5_text { my $s = shift; return $s->as_string(); }
+func p5_same { my ($a, $b) = @_; return ref($a) ne "" && ref($b) ne "" && core::refaddr($a) == core::refaddr($b) ? 1 : 0; }
+func p5_differ { my ($a, $b) = @_; return p5_same($a, $b) ? 0 : 1; }
+
+use overload '""' => "p5_text", "==" => "p5_same", "!=" => "p5_differ", "fallback" => 1;

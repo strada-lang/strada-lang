@@ -572,6 +572,17 @@ func ast_tern_scalar_branch(scalar $branch, int $with_hash) scalar {
     if ($tsb_t == NODE_CALL()) {
         my str $tsb_name = "" . $branch->{"name"};
         if ($tsb_name eq "each") { return ast_each_key($branch); }
+        # the last element that was removed; the text reversed
+        if ($tsb_name eq "splice" || $tsb_name eq "reverse") {
+            my scalar $tsb_sp = 0;
+            if ($tsb_name eq "splice") { $tsb_sp = ast_list_pick($branch, 0 - 1); }
+            else { $tsb_sp = ast_new_binary_op(".", ast_new_str_literal(""), $branch); }
+            my scalar $tsb_sb = ast_new_block();
+            ast_add_statement($tsb_sb, ast_new_expr_stmt($tsb_sp));
+            $tsb_sp = ast_new_do_expr($tsb_sb);
+            $tsb_sp->{"was_list"} = $branch;
+            return $tsb_sp;
+        }
         if ($tsb_name eq "keys" || $tsb_name eq "values" || $tsb_name eq "split" || $tsb_name eq "sys::split") { $tsb_count = 1; }
     }
     if ($tsb_count == 1) {

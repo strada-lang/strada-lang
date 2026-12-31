@@ -1,0 +1,13 @@
+# EXPECT: out handle set handle locx 6 6 7 iset
+# `my $STDOUT;` is a variable of its own beside the handle STDOUT: at file
+# level it did not compile, and the bareword then meant the variable.
+my $STDOUT;
+our @STDIN = (6, 7);
+func set { return $STDOUT ||= "set"; }
+func loc { my $STDERR = "loc"; $STDERR .= "x"; return $STDERR; }
+func par($STDIN) { my $f = func { return $STDIN; }; return $f->(); }
+func main() int {
+    print(STDOUT, "out ");
+    say STDOUT "handle " . set() . " handle " . loc() . " " . $STDIN[0] . " " . par(6) . " " . $STDIN[1] . " i${STDOUT}";
+    return 0;
+}

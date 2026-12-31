@@ -136,6 +136,21 @@ func main() int {
     }
     say("    PASS");
 
+    # weaken() of an assignment: the element assigned to is the weak one
+    say("  Weaken of an assignment...");
+    $i = 0;
+    while ($i < $iterations) {
+        my scalar $p = {"name" => "p", "kids" => []};
+        my scalar $k = {"name" => "k"};
+        push(@{$p->{"kids"}}, $k);
+        core::weaken($k->{"parent"} = $p);
+        core::weaken($k->{"up"}[1]{"x"} = $p);
+        core::weaken(my $w = $p);
+        core::weaken($k->{"parent"} //= $p);
+        $i = $i + 1;
+    }
+    say("    PASS");
+
     say("All weak reference tests passed!");
     return 0;
 }

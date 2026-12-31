@@ -133,27 +133,27 @@ private func loc(int $mode, int $check, scalar $sec, int $min, int $hour, int $m
     return $loc_t + $frac;
 }
 
-func timegm(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timegm(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::gm(0, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timegm_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timegm_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::gm(0, 0, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timegm_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timegm_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::gm(1, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timegm_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timegm_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::gm(2, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timelocal(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timelocal(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::loc(0, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timelocal_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timelocal_nocheck(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::loc(0, 0, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timelocal_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timelocal_modern(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::loc(1, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
-func timelocal_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year) scalar {
+func timelocal_posix(scalar $sec, int $min, int $hour, int $mday, int $mon, int $year, scalar ...@rest) scalar {
     return Time::Local::loc(2, 1, $sec, $min, $hour, $mday, $mon, $year);
 }
