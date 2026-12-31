@@ -6331,6 +6331,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     (`c_name_is_macro`, a list made with gcc; not after `#undef NAME` in a block).
     Tests `variable_named_like_c_macro`, `macro_name_beside_c_block`,
     `macro_name_undefined_by_program`.
+  - A tied scalar whose FETCH gives a reference: `@$x`, `%$x`, `$x->[i]`, `push(@$x, ..)`
+    work on what FETCH gives (compiled: empty; the VM was right), and a store through one
+    that gives undef makes the container and calls STORE. `deref_tied_scalar` in the runtime
+    is asked only where no container was found. Test `tied_scalar_holding_a_reference`.
 
 ### Stack Traces and Introspection
 

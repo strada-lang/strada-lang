@@ -3251,6 +3251,7 @@ void strada_array_weaken_elem(StradaValue *arr_sv, int64_t idx) {
 
 /* Forward declaration — defined in the tie section below. */
 StradaValue *strada_tied_scalar_fetch(StradaValue *sv);
+static StradaValue *deref_tied_scalar(StradaValue *v);
 
 /* double -> int64 without undefined behaviour: NaN is 0, out-of-range
  * values saturate (1e20 used to become INT64_MIN). */
@@ -31992,7 +31993,8 @@ StradaHash* strada_deref_hash(StradaValue *ref) {
         return current->value.hv;
     }
 
-    return NULL;
+    StradaValue *tv = deref_tied_scalar(current);
+    return tv ? strada_deref_hash(tv) : NULL;
 }
 
 StradaValue* strada_deref_hash_value(StradaValue *ref) {
@@ -32016,6 +32018,8 @@ StradaValue* strada_deref_hash_value(StradaValue *ref) {
         return current;
     }
 
+    StradaValue *tv = deref_tied_scalar(current);
+    if (tv) return strada_deref_hash_value(tv);
     store_container_check(ref, 0);
     return strada_empty_hash_static();
 }
@@ -32089,7 +32093,8 @@ StradaArray* (strada_deref_array)(StradaValue *ref) {
         return current->value.av;
     }
 
-    return NULL;
+    StradaValue *tv = deref_tied_scalar(current);
+    return tv ? (strada_deref_array)(tv) : NULL;
 }
 
 StradaValue* strada_deref_array_value(StradaValue *ref) {
@@ -32115,6 +32120,8 @@ StradaValue* strada_deref_array_value(StradaValue *ref) {
         return current;
     }
 
+    StradaValue *tv = deref_tied_scalar(current);
+    if (tv) return strada_deref_array_value(tv);
     store_container_check(ref, 1);
     return strada_empty_array_static();
 }
@@ -43768,7 +43775,36 @@ static inline StradaValue *tied_key_arg(StradaValue *key) {
     return key;
 }
 
+/* A tied scalar where a reference is followed (@$x, $x->{k}): what FETCH
+ * gives, kept until the statement ends. NULL for any other value. Only asked
+ * where there is no container, so other programs do not pay for it. */
+static __attribute__((noinline, cold)) StradaValue *deref_tied_scalar(StradaValue *v) {
+    if (!v || STRADA_IS_TAGGED_INT(v) || !v->meta || !v->meta->is_tied || !v->meta->tied_obj) return NULL;
+    if (v->type == STRADA_ARRAY || v->type == STRADA_HASH) return NULL;
+    StradaValue *f = strada_mortal(strada_tied_scalar_fetch(v));
+    if (f && !STRADA_IS_TAGGED_INT(f) && f->meta && f->meta->is_tied && f->type != STRADA_REF) return NULL;
+    return f;
+}
+
+/* $x->{k} = v / $x->[i] = v: a FETCH that gives undef gets a new container
+ * through STORE, as in Perl */
+static __attribute__((noinline, cold)) StradaValue *deref_tied_scalar_store(StradaValue *sv, int want_array) {
+    StradaValue *t = deref_tied_scalar(sv);
+    if (t && !STRADA_IS_TAGGED_INT(t) && t->type == STRADA_UNDEF) {
+        t = strada_mortal(strada_ref_create_take(want_array ? strada_new_array() : strada_new_hash()));
+        (void)strada_tied_scalar_assign(sv, t);
+    }
+    return t;
+}
+
 static StradaValue* tied_hash_fetch_ksv(StradaValue *sv, StradaValue *key_sv) {
+    if (sv->type != STRADA_HASH) {   /* a tied scalar that holds a reference */
+        strada_cleanup_push(key_sv);
+        StradaValue *t = deref_tied_scalar(sv);
+        StradaValue *r = strada_hv_fetch_owned_sv(t, key_sv);
+        strada_cleanup_pop_decref(key_sv);
+        return r;
+    }
     strada_cleanup_push(key_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "FETCH", 1, key_sv);
     strada_cleanup_pop_decref(key_sv);
@@ -43776,6 +43812,13 @@ static StradaValue* tied_hash_fetch_ksv(StradaValue *sv, StradaValue *key_sv) {
 }
 
 static void tied_hash_store_ksv(StradaValue *sv, StradaValue *key_sv, StradaValue *val) {
+    if (sv->type != STRADA_HASH) {   /* a tied scalar that holds a reference */
+        strada_cleanup_push(key_sv);
+        StradaValue *t = deref_tied_scalar_store(sv, 0);
+        strada_hv_store_sv(t, key_sv, val);
+        strada_cleanup_pop_decref(key_sv);
+        return;
+    }
     strada_cleanup_push(key_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "STORE", 2, key_sv, val);
     strada_cleanup_pop_decref(key_sv);
@@ -43783,6 +43826,13 @@ static void tied_hash_store_ksv(StradaValue *sv, StradaValue *key_sv, StradaValu
 }
 
 static int tied_hash_exists_ksv(StradaValue *sv, StradaValue *key_sv) {
+    if (sv->type != STRADA_HASH) {   /* a tied scalar that holds a reference */
+        strada_cleanup_push(key_sv);
+        StradaValue *t = deref_tied_scalar(sv);
+        int r = strada_hv_exists_sv(t, key_sv);
+        strada_cleanup_pop_decref(key_sv);
+        return r;
+    }
     strada_cleanup_push(key_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "EXISTS", 1, key_sv);
     strada_cleanup_pop_decref(key_sv);
@@ -43796,6 +43846,13 @@ static int tied_hash_exists_ksv(StradaValue *sv, StradaValue *key_sv) {
 }
 
 static StradaValue* tied_hash_delete_take_ksv(StradaValue *sv, StradaValue *key_sv) {
+    if (sv->type != STRADA_HASH) {   /* a tied scalar that holds a reference */
+        strada_cleanup_push(key_sv);
+        StradaValue *t = deref_tied_scalar(sv);
+        StradaValue *r = strada_hv_delete_take_sv(t, key_sv);
+        strada_cleanup_pop_decref(key_sv);
+        return r;
+    }
     strada_cleanup_push(key_sv);
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "DELETE", 1, key_sv);
     strada_cleanup_pop_decref(key_sv);
@@ -44290,6 +44347,7 @@ static int64_t tied_av_norm_idx(StradaValue *sv, int64_t idx) {
 }
 
 StradaValue* strada_tied_array_fetch(StradaValue *sv, int64_t idx) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type != STRADA_ARRAY) { return strada_av_fetch_sv(deref_tied_scalar(sv), idx); }
     if (!sv || !SV_TIED_OBJ(sv)) return strada_new_undef();
     if (idx < 0 && (idx = tied_av_norm_idx(sv, idx)) < 0) return strada_new_undef();
     StradaValue *idx_sv = STRADA_MAKE_TAGGED_INT(idx);
@@ -44298,6 +44356,7 @@ StradaValue* strada_tied_array_fetch(StradaValue *sv, int64_t idx) {
 }
 
 void strada_tied_array_store(StradaValue *sv, int64_t idx, StradaValue *val) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type != STRADA_ARRAY) { strada_av_store_sv(deref_tied_scalar_store(sv, 1), idx, val); return; }
     if (!sv || STRADA_IS_TAGGED_INT(sv) || !SV_TIED_OBJ(sv)) return;
     if (idx < 0) {
         int64_t orig = idx;
@@ -44314,6 +44373,7 @@ void strada_tied_array_store(StradaValue *sv, int64_t idx, StradaValue *val) {
 }
 
 int64_t strada_tied_array_fetchsize(StradaValue *sv) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type != STRADA_ARRAY) { return strada_av_fetchsize_sv(deref_tied_scalar(sv)); }
     if (!sv || !SV_TIED_OBJ(sv)) return 0;
     StradaValue *result = strada_tied_method_call(sv->meta->tied_obj, "FETCHSIZE", 0);
     int64_t n = 0;
@@ -44572,6 +44632,7 @@ void strada_av_unshift_sv(StradaValue *sv, StradaValue *val) {
 }
 
 int strada_tied_array_exists(StradaValue *sv, int64_t idx) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type != STRADA_ARRAY) { return strada_av_exists_sv(deref_tied_scalar(sv), idx); }
     if (!sv || !SV_TIED_OBJ(sv)) return 0;
     if (idx < 0 && (idx = tied_av_norm_idx(sv, idx)) < 0) return 0;
     StradaValue *idx_sv = STRADA_MAKE_TAGGED_INT(idx);
@@ -44586,6 +44647,7 @@ int strada_tied_array_exists(StradaValue *sv, int64_t idx) {
 }
 
 StradaValue* strada_tied_array_delete_take(StradaValue *sv, int64_t idx) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type != STRADA_ARRAY) { return strada_av_delete_take_idx(deref_tied_scalar(sv), idx); }
     if (!sv || !SV_TIED_OBJ(sv)) return strada_new_undef();
     if (idx < 0 && (idx = tied_av_norm_idx(sv, idx)) < 0) return strada_new_undef();
     StradaValue *idx_sv = STRADA_MAKE_TAGGED_INT(idx);
@@ -47091,6 +47153,8 @@ StradaValue* strada_autoviv_slot_ref(StradaValue **slot, int want_array) {
     if (!slot) return NULL;
     StradaValue *cur = *slot;
     if (cur && (STRADA_IS_TAGGED_INT(cur) || cur->type != STRADA_UNDEF || cur->meta)) {
+        StradaValue *tv = deref_tied_scalar(cur);
+        if (tv && (STRADA_IS_TAGGED_INT(tv) || tv->type != STRADA_UNDEF)) cur = tv;
         store_container_check(cur, want_array);
         return cur;
     }
@@ -47111,6 +47175,8 @@ StradaValue* strada_autoviv_slot_array(StradaValue **slot) {
             t = strada_is_slot_ref(t) ? (t->value.ptr ? *(StradaValue**)t->value.ptr : NULL) : t->value.rv;
         }
         if (t && !STRADA_IS_TAGGED_INT(t) && t->type == STRADA_ARRAY) return t;
+        StradaValue *tv = deref_tied_scalar(t);
+        if (tv && (STRADA_IS_TAGGED_INT(tv) || tv->type != STRADA_UNDEF)) return strada_deref_array_value(tv);
         if (cur->type != STRADA_UNDEF) strada_throw("Not an ARRAY reference");
     } else if (cur) {
         strada_throw("Not an ARRAY reference");

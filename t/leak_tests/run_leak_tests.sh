@@ -87,6 +87,7 @@ TESTS=(
     "test_containers_as_lists"
     "test_regex_step_limit"
     "test_regex_machine_code"
+    "test_tied_scalar_reference"
     "test_digest_md5"
     "test_crypt"
     "test_random"

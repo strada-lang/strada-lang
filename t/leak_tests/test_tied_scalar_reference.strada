@@ -1,0 +1,27 @@
+# A tied scalar whose FETCH gives a reference, dereferenced in every way;
+# also when FETCH throws.
+package Var;
+func TIESCALAR($c) { my $v; return bless(\$v, $c); }
+func FETCH($s) { if (defined($$s) && !ref($$s) && $$s eq "die") { die("fetch\n"); } return $$s; }
+func STORE($s, $v) { $$s = $v; }
+package Fresh;
+func TIESCALAR($c) { my $v = 0; return bless(\$v, $c); }
+func FETCH($s) { return ["a" . $$s, { "k" => "v" . $$s }]; }
+func STORE($s, $v) { $$s = $v; }
+package main;
+func f(...@a) { return scalar(@a); }
+func once(int $i) int {
+    my $n = 0;
+    my $x; tie($x, "Fresh"); $x = $i;
+    $n += f(@$x) + scalar(@$x); foreach my $e (@$x) { $n++; }
+    $n += length($x->[0] . $x->[1]{"k"} . join(",", map { "" . ref($_) } @$x));
+    my $h; tie($h, "Var"); $h->{"a" . $i} = "t" . $i; $h->{"b"} = [$i];
+    $n += scalar(keys(%$h)) + (exists($h->{"b"}) ? 1 : 0); my $d = delete($h->{"b"}); $n += $d->[0];
+    my $a; tie($a, "Var"); $a->[2] = "z" . $i; push(@$a, "p" . $i); $n += length(pop(@$a) . shift(@$a));
+    @$a = ("q" . $i, "r"); my @s = splice(@$a, 0, 1); $n += scalar(@s) + scalar(@$a);
+    $a = "die"; try { $n += f("x" . $i, @$a); } catch ($e) { $n++; }
+    try { $a->["0"] = "s" . $i; } catch ($e) { $n++; }
+    untie($h); $n += scalar(keys(%$h));
+    return $n;
+}
+func main() int { my int $t = 0; for (my int $i = 0; $i < 20; $i++) { $t += once($i); } say($t); return 0; }

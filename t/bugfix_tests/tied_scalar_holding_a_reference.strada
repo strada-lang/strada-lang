@@ -1,0 +1,53 @@
+# EXPECT: #,1 | 2:#,1 | 2:#,1 | 2:#,1 | 2:#,1 | 2 | 211 | 1 | #x,1x | 2 | 0,#,1,9 | #,1 | 3:0,#,1 | #,1 | 1,# | v k v 1 | ARRAY 2:0,1 | # 1 new p n=5 | bundef | 2x0 | 5,6,5 | z,9 | Can't use string ("text") as an ARRAY ref | F=many
+# A tied scalar whose FETCH gives a reference: @$x, %$x, $x->[i] follow what
+# FETCH gives. Compiled, @$x was empty.
+package Foo;
+my $kept = ["#", 1];
+my $n = 0;
+func TIESCALAR($c, $h = 0) { my $v = $h; return bless(\$v, $c); }
+func FETCH($s) { $n++; if ($$s) { return { "k" => "v" }; } return ["#", 1]; }
+func STORE($s, $v) { }
+func fetches() { return $n; }
+
+package Keep;
+func TIESCALAR($c) { my $v = 0; return bless(\$v, $c); }
+func FETCH($s) { return $kept; }
+func STORE($s, $v) { }
+
+package Var;
+func TIESCALAR($c) { my $v; return bless(\$v, $c); }
+func FETCH($s) { return $$s; }
+func STORE($s, $v) { $$s = $v; }
+
+package M;
+func new($c) { return bless({}, "M"); }
+func n($s, ...@a) { return scalar(@a) . ":" . join(",", @a); }
+func v { my $s = shift; return scalar(@_) . ":" . join(",", @_); }
+
+package main;
+func f(...@a) { return scalar(@a) . ":" . join(",", @a); }
+func g { return scalar(@_) . ":" . join(",", @_); }
+
+func main() int {
+    my $foo; my $o = M::new("M"); tie($foo, "Foo");
+    my @o = (join(",", @$foo), f(@$foo), g(@$foo), $o->n(@$foo), $o->v(@$foo));
+    my @l = @$foo; push(@o, scalar(@l)); push(@o, scalar(@$foo) . $foo->[1] . $#$foo);
+    push(@o, join(",", @{$foo}[1 .. 1])); push(@o, join(",", map { $_ . "x" } @$foo));
+    my $c = 0; foreach my $e (@$foo) { $c++; } push(@o, $c);
+    push(@o, join(",", (0, @$foo, 9))); push(@o, join(",", sort(@$foo)));
+    my $m = "n"; push(@o, $o->$m(0, @$foo)); push(@o, join(",", grep { 1 } @$foo)); push(@o, join(",", reverse(@$foo)));
+    my $h; tie($h, "Foo", 1);
+    push(@o, $h->{"k"} . " " . join(" ", %$h) . " " . (exists($h->{"k"}) ? 1 : 0));
+    untie($foo); push(@o, ref($foo) . " " . $o->n(0, @{$foo}[1 .. 1]));
+    # what is stored goes into the container FETCH gives
+    my $k; tie($k, "Keep");
+    $k->[2] = "new"; push(@$k, "p"); push(@o, join(" ", @$k) . " n=" . (scalar(@$k) + 1));
+    # and into one made for a variable that gives undef
+    my $v; tie($v, "Var"); $v->{"a"} = 1; $v->{"b"} = 2; delete($v->{"a"}); push(@o, join(",", keys(%$v)) . (defined($v->{"a"}) ? "def" : "undef"));
+    my $w; tie($w, "Var"); $w->[1] = "x"; push(@$w, "y"); pop(@$w); push(@o, scalar(@$w) . $w->[-1] . (exists($w->[0]) ? 1 : 0));
+    @$w = (4, 5, 6); shift(@$w); push(@o, join(",", @$w, splice(@$w, 0, 1))); %$v = ("z" => 9); push(@o, join(",", %$v));
+    my $s; tie($s, "Var"); $s = "text"; try { my @x = @$s; push(@o, "no error"); } catch ($e) { push(@o, "" . $e); }
+    push(@o, "F=" . (Foo::fetches() > 15 ? "many" : Foo::fetches()));
+    say(join(" | ", @o));
+    return 0;
+}
