@@ -40,7 +40,7 @@ parser_config.strada = {
   },
   filetype = "strada",
 }
-vim.filetype.add({ extension = { strada = "strada" } })
+vim.filetype.add({ extension = { strada = "strada", sa = "strada", sm = "strada" } })
 ```
 
 Then `:TSInstall strada`. Copy `queries/` to
@@ -53,7 +53,7 @@ containing them) for highlighting and C injection.
 [[language]]
 name = "strada"
 scope = "source.strada"
-file-types = ["strada"]
+file-types = ["strada", "sa", "sm"]
 comment-token = "#"
 
 [[grammar]]

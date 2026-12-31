@@ -10,7 +10,7 @@
 
 ;;; Commentary:
 
-;; A major mode for editing Strada source (.strada): syntax highlighting,
+;; A major mode for editing Strada source (.strada, .sa, .sm): highlighting,
 ;; simple brace-based indentation, and compiler integration.
 ;;
 ;;   C-c C-c  runs `strada --check' on the current file (validation only —

@@ -1,7 +1,7 @@
 " Vim syntax file
 " Language:     Strada
 " Maintainer:   Strada Language (https://github.com/strada-lang/strada-lang)
-" Filenames:    *.strada
+" Filenames:    *.strada, *.sa (programs), *.sm (modules)
 
 if exists("b:current_syntax")
   finish

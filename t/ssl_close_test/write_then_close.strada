@@ -1,0 +1,60 @@
+# A client that writes and closes at once. The server reads late: part of the
+# data still waits at the client then, and so do, unread, the session tickets
+# the server sent. Closing a socket with unread data resets the connection, and
+# what waits is thrown away.
+# Arguments: port certificate key
+use ssl;
+
+package main;
+
+func main(int $argc, array @argv) int {
+    my int $port = int($argv[1]);
+    ssl::init();
+    my int $srv = 0;
+    while ($srv <= 0 && $port < int($argv[1]) + 20) { $port++; $srv = ssl::server($port, $argv[2], $argv[3]); }
+    die("no server\n") if $srv <= 0;
+
+    my int $lost = 0;
+    foreach my int $i (1 .. 3) {
+        my int $pid = core::fork();
+        if ($pid == 0) {
+            my int $c = ssl::connect_insecure("127.0.0.1", $port);
+            core::exit(1) if $c <= 0;
+            core::exit(1) if ssl::write($c, "x" x 600000) != 600000;
+            ssl::write($c, "end");
+            core::usleep(50000);
+            ssl::close($c);
+            core::exit(0);
+        }
+        my int $c = ssl::accept($srv);
+        core::usleep(150000);
+        my str $got = "";
+        while (1) {
+            my str $part = ssl::read_binary($c, 65536);
+            last if length($part) == 0;
+            $got .= $part;
+        }
+        ssl::close($c);
+        core::waitpid($pid, 0);
+        $lost++ if (length($got) != 600003 || substr($got, 600000) ne "end");
+    }
+
+    # an answer was read: nothing to wait for, though the server stays open
+    my int $pid = core::fork();
+    if ($pid == 0) {
+        my int $c = ssl::accept($srv);
+        ssl::read_binary($c, 100);
+        ssl::write($c, "answer");
+        core::usleep(1200000);
+        core::exit(0);
+    }
+    my int $c = ssl::connect_insecure("127.0.0.1", $port);
+    ssl::write($c, "question");
+    my str $answer = ssl::read_binary($c, 100);
+    my int $start = core::mono_ms();
+    ssl::close($c);
+    my int $took = core::mono_ms() - $start;
+    core::waitpid($pid, 0);
+    say("lost " . $lost . ", " . $answer . ", " . ($took < 600 ? "no wait" : "waited " . $took . " ms"));
+    return 0;
+}

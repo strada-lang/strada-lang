@@ -52,7 +52,7 @@ Or with `use-package`:
 ```elisp
 (use-package strada-mode
   :load-path "/path/to/strada-lang/editors/emacs"
-  :mode "\\.strada\\'")
+  :mode "\\.\\(strada\\|sa\\|sm\\)\\'")
 ```
 
 What you get:
@@ -89,7 +89,7 @@ them):
 Neovim (0.11 or later), in `init.lua`:
 
 ```lua
-vim.filetype.add({ extension = { strada = "strada" } })
+vim.filetype.add({ extension = { strada = "strada", sa = "strada", sm = "strada" } })
 vim.lsp.config("strada", {
   cmd = { "strada-lsp" },
   filetypes = { "strada" },
@@ -107,7 +107,7 @@ command = "strada-lsp"
 [[language]]
 name = "strada"
 scope = "source.strada"
-file-types = ["strada"]
+file-types = ["strada", "sa", "sm"]
 language-servers = ["strada-lsp"]
 formatter = { command = "strada-fmt", args = ["-"] }
 ```

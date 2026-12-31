@@ -92,7 +92,10 @@ Returns the previous default.
 
 =head2 close($conn)
 
-Close the SSL connection and free resources.
+Close the SSL connection and free resources. A client that wrote and read no
+answer waits until the server has closed its side too, for two seconds at most
+(not on a non-blocking socket): the server could lose what was written
+otherwise.
 
     ssl::close($conn);
 
@@ -230,6 +233,7 @@ __C__ {
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -252,6 +256,7 @@ typedef struct {
     int wait_ms;     /* per-connection wait limit (see ssl::set_timeout) */
     int wait_ms_set; /* 0 = use the process default (ssl::set_default_timeout) */
     int last_timed_out; /* 1 if last read/wait gave up due to timeout */
+    int unanswered; /* 1: written since the last read (see ssl_linger) */
 } SSLConnection;
 
 typedef struct {
@@ -471,7 +476,7 @@ static int ssl_read_retry(SSLConnection *c, char *buf, int max_len) {
     if (c) c->last_timed_out = 0;
     for (;;) {
         int n = SSL_read(c->ssl, buf, max_len);
-        if (n > 0) return n;
+        if (n > 0) { c->unanswered = 0; return n; }
         int err = SSL_get_error(c->ssl, n);
         if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
             if (!ssl_wait_want(c, err)) return n;
@@ -494,6 +499,7 @@ static int64_t ssl_write_all_retry(SSLConnection *c, const char *data, size_t le
         if (chunk > 0x40000000UL) chunk = 0x40000000UL;
         int n = SSL_write(c->ssl, data + total, (int)chunk);
         if (n > 0) {
+            c->unanswered = 1;
             total += (size_t)n;
             continue;
         }
@@ -506,6 +512,31 @@ static int64_t ssl_write_all_retry(SSLConnection *c, const char *data, size_t le
         return total > 0 ? (int64_t)total : -1;
     }
     return (int64_t)total;
+}
+
+/* Before a client closes a connection it wrote to without reading an answer:
+ * the server may have sent something nobody read (the session tickets of
+ * TLS 1.3). Closing a socket that holds such data makes the system send a
+ * reset, and the server then loses what it has not read yet. So this side
+ * ends its half, and what arrives is read until the server closes too, for
+ * two seconds at most. A socket that does not block is not waited for. */
+static void ssl_linger(int fd) {
+    char junk[4096];
+    int fl = fcntl(fd, F_GETFL, 0);
+    int wait = (fl >= 0 && !(fl & O_NONBLOCK));
+    struct timespec a, b;
+    if (shutdown(fd, SHUT_WR) != 0) return;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (;;) {
+        ssize_t n = recv(fd, junk, sizeof(junk), MSG_DONTWAIT);
+        if (n > 0 || (n < 0 && errno == EINTR)) continue;
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) || !wait) return;
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        long left = 2000 - ((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000);
+        if (left <= 0) return;
+        struct pollfd p = { fd, POLLIN, 0 };
+        if (poll(&p, 1, (int)left) == 0) return;
+    }
 }
 }
 
@@ -1028,11 +1059,18 @@ func close(int $conn) void {
     __C__ {
         SSLConnection *c = ssl_handle_remove(strada_to_int(conn));
         if (c) {
+            int linger = 0;
             if (c->ssl) {
+                linger = c->unanswered && !SSL_is_server(c->ssl) && !(SSL_get_shutdown(c->ssl) & SSL_RECEIVED_SHUTDOWN);
                 SSL_shutdown(c->ssl);
                 SSL_free(c->ssl);
             }
             if (c->socket_fd >= 0 && !c->borrowed_fd) {
+                if (linger) {
+                    strada_gil_release();
+                    ssl_linger(c->socket_fd);
+                    strada_gil_acquire();
+                }
                 close(c->socket_fd);
             }
             /* Free the ctx whenever this connection owns one. (Client
@@ -1354,6 +1392,7 @@ func try_read(int $conn, int $max_len) str {
             } else {
                 int n = SSL_read(c->ssl, buffer, max);
                 if (n > 0) {
+                    c->unanswered = 0;
                     strada_decref(result);
                     result = strada_new_str_len(buffer, (size_t)n);
                 } else {
@@ -1393,6 +1432,7 @@ func try_write(int $conn, str $data) int {
                 int n = SSL_write(c->ssl, bytes, (int)chunk);
                 if (owned) strada_decref(owned);
                 if (n > 0) {
+                    c->unanswered = 1;
                     strada_decref(result);
                     result = strada_new_int(n);
                 } else {

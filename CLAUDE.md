@@ -6344,6 +6344,14 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     that gives undef makes the container and calls STORE. `deref_tied_scalar` in the runtime
     is asked only where no container was found. Test `tied_scalar_holding_a_reference`.
 
+- **`ssl::close` after a write lost data (2026-12-31)**: a client that wrote and
+  read no answer closed a socket holding the server's unread TLS 1.3 session
+  tickets; the system then resets the connection and throws away what still waits
+  to be sent. Such a client now ends its half and reads until the server closes, for
+  2 s at most (`ssl_linger`; `unanswered` in the connection; not on a non-blocking
+  socket). New code that reads or writes through `SSL_read` / `SSL_write` must keep
+  `unanswered`. Test `t/t_ssl_close.sh`.
+
 - **Compiled performance round (2026-12-31, the user's request)**: closures -23%, hotpaths
   -15%, json -12%, array_hash -10%, strings -6%, interp -6%, exceptions -5%, data -5%
   instructions; a page of a Gelato / Template / Nesso application -7%. Runtime and lib/JSON
