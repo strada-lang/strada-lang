@@ -6269,6 +6269,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
 - `sort`, `nsort` and `reverse` of a `core::readdir` that failed gave a list of one
   undef (`ast_list_or_failed`); `File::Path::remove_tree` recursed for ever on a
   directory it may not read. Test `failed_readdir_is_no_list`.
+- `core::weaken($h{k} = $ref)` weakened a copy and left the element strong
+  (`al_weaken_assigned`; the parser's call loops all ask `ast_weakens_assigned`).
+  Test `weaken_of_an_assignment`. `P5::seek` answered the wrong way round
+  (`core::seek` gives 1 when it worked).
 - **`P5`** (lib/P5.strada, `P5::Test`, `P5::Temp`; 2026-12-30, the user's
   request): Perl's own behaviour where Strada differs (`P5::lines($fh)` keeps the
   line ends). It is what perl2strada's output calls, so that converted programs

@@ -37,5 +37,11 @@ func main() int {
     my @tt = P5::try_tiny(func { return (1, 2); }); my $tc = P5::try_tiny(func { die("bad\n"); }, func { return "got " . $_; }, func { print("last " . $_[0]); });
     show(@tt, $tc);
     foreach my $code ("system('ls')", "1 + 2", "\$x") { try { show(P5::eval_one($code)); } catch ($e) { show($e =~ /^Not converted from Perl: eval of a string at /  ? "refused" : $e); } }
+    $fh = core::open_str("abcdef", "r"); show(P5::seek($fh, 2, 0) ? "sought" : "not", P5::line($fh)); core::close($fh);
+    P5::subs("Txt", "new", \&Txt::new); P5::subs("Txt::Low", "f", func { return 1; });
+    show(join(",", sort(keys(%{P5::stash("Txt::")}))), scalar(keys(%{P5::stash("No::Such::")})));
+    P5::sym_set("Txt::VERSION", "1.5"); show(P5::class_version("Txt"), P5::class_version("Txt", 1.2));
+    try { P5::class_version("Txt", 2); } catch ($e) { show($e =~ s/ at .*//sr); }
+    show(P5::meth("new", "Txt") ? "made" : "no", length($P5::format_break), ref(P5::code("Exporter::import")));
     return 0;
 }

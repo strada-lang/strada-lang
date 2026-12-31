@@ -1240,6 +1240,7 @@ func parse_bare_list_call(scalar $parser, str $name, int $call_line) scalar {
 func parser_finish_call(scalar $parser, scalar $call) scalar {
     my str $fc_n = "" . $call->{"name"};
     if ($call->{"arg_count"} == 1 && ($fc_n eq "nsort" || $fc_n eq "reverse")) { $call->{"args"}->[0] = ast_list_or_failed($call->{"args"}->[0]); }
+    if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
     if ($fc_n eq "reverse" && $call->{"arg_count"} == 1) {
         my scalar $rv_a = $call->{"args"}->[0];
         my int $rv_t = $rv_a->{"type"} + 0;
@@ -2835,6 +2836,7 @@ func parse_primary_dunder_package(scalar $parser) scalar {
 
         parser_expect($parser, "RPAREN");
         parser_note_call($parser, $call);
+        if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
         return $call;
     }
 
@@ -2919,6 +2921,7 @@ func parse_primary_double_colon(scalar $parser) scalar {
 
     parser_expect($parser, "RPAREN");
     parser_note_call($parser, $call);
+    if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
     return $call;
 }
 
@@ -3603,6 +3606,7 @@ func parse_primary_double_colon2(scalar $parser) scalar {
 
     parser_expect($parser, "RPAREN");
     parser_note_call($parser, $call);
+    if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
     return $call;
 }
 
@@ -3654,6 +3658,7 @@ func parse_primary_next_tok(scalar $parser, scalar $tok) scalar {
 
         parser_expect($parser, "RPAREN");
         parser_note_call($parser, $call);
+        if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
         return $call;
     }
 
@@ -3820,6 +3825,7 @@ func parse_primary_double_colon3(scalar $parser, int $call_line, str $name) scal
 
         parser_expect($parser, "RPAREN");
         parser_note_call($parser, $call);
+        if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
         return $call;
     }
 
@@ -4396,6 +4402,7 @@ func parse_primary(scalar $parser) scalar {
             }
             parser_expect($parser, "RPAREN");
             parser_note_call($parser, $call);
+            if (ast_weakens_assigned($call) == 1) { return al_weaken_assigned($call); }
             return $call;
         }
         parser_error($parser, "expected ( after inherit");

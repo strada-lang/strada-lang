@@ -3830,6 +3830,58 @@ func al_chomp_assigned(scalar $call) scalar {
     return ast_new_do_expr($blk);
 }
 
+func ast_weakens_assigned(scalar $call) int {
+    my str $wa_n = "" . $call->{"name"};
+    if ($wa_n ne "sys::weaken" && $wa_n ne "core::weaken" && $wa_n ne "weaken") { return 0; }
+    if (($call->{"arg_count"} + 0) != 1) { return 0; }
+    return al_is_scalar_assign($call->{"args"}->[0]);
+}
+
+# weaken($h{k} = $ref): the element assigned to is weakened, not a copy
+func al_weaken_assigned(scalar $call) scalar {
+    my scalar $blk = ast_new_block();
+    my scalar $asg = $call->{"args"}->[0];
+    my scalar $t = $asg->{"target"};
+    my int $tt = $t->{"type"} + 0;
+    my scalar $nt = 0;
+    if ($tt == NODE_VARIABLE()) {
+        $nt = ast_new_variable("" . $t->{"name"}, "$");
+        $nt->{"line"} = $t->{"line"};
+        al_stmt($blk, $asg);
+    }
+    else {
+        my scalar $cont = 0;
+        my scalar $key = 0;
+        my str $sg = "%";
+        if ($tt == NODE_SUBSCRIPT()) { $cont = $t->{"array"}; $key = $t->{"index"}; $sg = "@"; }
+        elsif ($tt == NODE_HASH_ACCESS()) { $cont = $t->{"hash"}; $key = $t->{"key"}; }
+        elsif ($tt == NODE_DEREF_ARRAY()) { $cont = ast_new_deref_scalar($t->{"ref"}, "@"); $key = $t->{"index"}; $sg = "@"; }
+        else { $cont = ast_new_deref_scalar($t->{"ref"}, "%"); $key = $t->{"key"}; }
+        my int $ct = $cont->{"type"} + 0;
+        if ($ct != NODE_VARIABLE() && $ct != NODE_DEREF_SCALAR()) { $cont = ast_new_deref_scalar($cont, $sg); }
+        # (the value stays alive until the element is weak)
+        my int $w_eq = ("" . $asg->{"op"}) eq "=";
+        if ($w_eq == 1) { al_my($blk, "__wkv", "$", $asg->{"value"}); }
+        al_my($blk, "__wkc", "$", ast_container_ref($cont, $sg, 1));
+        al_my($blk, "__wkk", "$", $key);
+        my int $wi = 0;
+        while ($wi < 2) {
+            my scalar $el = 0;
+            if ($sg eq "@") { $el = ast_new_deref_array(al_var("__wkc"), al_var("__wkk")); }
+            else { $el = ast_new_deref_hash(al_var("__wkc"), al_var("__wkk")); }
+            $el->{"line"} = $asg->{"line"};
+            if ($wi == 0) { $asg->{"target"} = $el; if ($w_eq == 1) { $asg->{"value"} = al_var("__wkv"); } al_stmt($blk, $asg); }
+            else { $nt = $el; }
+            $wi = $wi + 1;
+        }
+    }
+    my scalar $nc = al_call("" . $call->{"name"});
+    $nc->{"line"} = $call->{"line"};
+    ast_add_arg($nc, $nt);
+    al_stmt($blk, $nc);
+    return ast_new_do_expr($blk);
+}
+
 func ast_bind_assigned(scalar $bind, scalar $op) scalar {
     if (!$bind || reftype($bind) ne "HASH") { return $op; }
     if (($bind->{"type"} + 0) == NODE_CALL() && "" . $bind->{"name"} eq "substr" && ($bind->{"arg_count"} + 0) >= 2

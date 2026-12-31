@@ -17,7 +17,7 @@ func fileno { return core::fileno($_[0]->{"fh"}); }
 func flush { core::flush($_[0]->{"fh"}); return 1; }
 func autoflush { core::autoflush($_[0]->{"fh"}, 1); return 1; }
 func binmode { return 1; }
-func seek { return core::seek($_[0]->{"fh"}, $_[1], $_[2]) == 0 ? 1 : 0; }
+func seek { return core::seek($_[0]->{"fh"}, $_[1], $_[2]) == 1 ? 1 : 0; }
 
 # what newdir makes: Perl's File::Temp::Dir
 package File::Temp::Dir;

@@ -291,7 +291,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::write_fd(fd, data)` | `int, str → int` | write(2). |
 | `core::fsync(fd)` | `int → int` | fsync(2); 0 on success, -1 on failure. |
 | `core::fdatasync(fd)` | `int → int` | fdatasync(2); falls back to fsync on macOS. |
-| `core::seek(fh, offset, whence)` | `scalar, int, int → int` | fseek; whence ∈ {SEEK_SET=0, SEEK_CUR=1, SEEK_END=2}. |
+| `core::seek(fh, offset, whence)` | `scalar, int, int → int` | fseek; whence ∈ {SEEK_SET=0, SEEK_CUR=1, SEEK_END=2}. 1 when it worked, 0 when not, -1 for a closed handle. |
 | `core::tell(fh)` | `scalar → int` | ftell(3). |
 | `core::eof(fh)` | `scalar → int` | 1 at end of file, empty string (false) otherwise. |
 | `core::flush(fh)` | `scalar → int` | fflush(3). |

@@ -56,3 +56,49 @@ func eq_set($a, $b) {
 }
 
 func explain { return map { ref($_) ne "" ? dumper($_) : $_ } @_; }
+
+# Test::More->builder, Test::Builder->new: the object behind the checks
+our $the_builder = undef;
+func builder { if (!defined($P5::Test::the_builder)) { $P5::Test::the_builder = bless({}, "P5::Test::Builder"); } return $P5::Test::the_builder; }
+
+package P5::Test::Builder;
+
+func new { return P5::Test::builder(); }
+func ok($s, $v, $name = "") { return Test::ok($v, $name); }
+func is_eq($s, $g, $e, $name = "") { return Test::is($g, $e, $name); }
+func is_num($s, $g, $e, $name = "") { return Test::is_num($g, $e, $name); }
+func isnt_eq($s, $g, $e, $name = "") { return Test::isnt($g, $e, $name); }
+func isnt_num($s, $g, $e, $name = "") { return Test::cmp_ok($g, "!=", $e, $name); }
+func like($s, $g, $re, $name = "") { return Test::like($g, $re, $name); }
+func unlike($s, $g, $re, $name = "") { return Test::unlike($g, $re, $name); }
+func cmp_ok($s, $g, $op, $e, $name = "") { return Test::cmp_ok($g, $op, $e, $name); }
+func diag($s, @t) { Test::diag(join("", @t)); return 0; }
+func note($s, @t) { Test::note(join("", @t)); return 0; }
+func explain($s, @t) { return P5::Test::explain(@t); }
+func plan($s, $what = undef, $n = undef) {
+    if (!defined($what)) { return $Test::planned >= 0 ? $Test::planned : 0; }
+    if ($what eq "tests") { Test::plan($n); }
+    elsif ($what eq "skip_all") { Test::skip_all($n // ""); }
+    return 1;
+}
+func expected_tests($s, $n = undef) { if (defined($n)) { Test::plan($n); } return $Test::planned >= 0 ? $Test::planned : 0; }
+func has_plan($s) { return $Test::planned >= 0 ? $Test::planned : undef; }
+func skip($s, $why = "") { return Test::skip($why); }
+func skip_all($s, $why = "") { return Test::skip_all($why); }
+func todo_skip($s, $why = "") { return Test::skip($why); }
+func todo($s) { return $Test::todo // ""; }
+func in_todo($s) { return defined($Test::todo) ? 1 : 0; }
+func done_testing($s, $n = undef) { return Test::done_testing(); }
+func BAIL_OUT($s, $why = "") { return Test::bail_out($why); }
+func subtest($s, $name, $code) { return Test::subtest($name, $code); }
+func current_test($s, $n = undef) { if (defined($n)) { $Test::count = $n; } return $Test::count; }
+func is_passing($s, $v = undef) { return $Test::fails == 0 ? 1 : 0; }
+func output($s) { return STDOUT; }
+func failure_output($s) { return STDERR; }
+func todo_output($s) { return STDOUT; }
+# how far up the caller of a check is: Strada's checks do not report it
+func level($s, $n = undef) { return 1; }
+func no_ending($s, $v = undef) { return 1; }
+func use_numbers($s, $v = undef) { return 1; }
+func exported_to($s, $p = undef) { return "main"; }
+func maybe_regex($s, $r) { return ref($r) eq "Regexp" ? $r : $r =~ /^(?:m([^\w\s])|(\/))(.*)(?:\1|\2)(\w*)$/s ? "(?" . $4 . ":" . $3 . ")" : undef; }

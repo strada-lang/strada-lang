@@ -375,7 +375,8 @@ our %subs_mod;
 our %subs_dyn;
 our %subs_over;
 our %subs_isa;
-func subs { my $pk = shift; $P5::subs_mod{$pk} = 1; while (scalar(@_)) { my $n = shift; $P5::subs_code{$pk . "::" . $n} = shift; } }
+func subs { my $pk = shift; $P5::subs_mod{$pk} = 1; while (scalar(@_)) { my $n = shift; $P5::subs_code{$pk . "::" . $n} = shift; if ($n eq "can") { push(@P5::subs_can, $pk); } } }
+our @subs_can;    # the packages with a can() of their own
 func subs_parents { my $pk = shift; push(@{$P5::subs_isa{$pk}}, @_); }
 
 # (the functions NAME of a package ask P5::override() before they run)
@@ -431,14 +432,27 @@ func isa_add { my $pk = shift; foreach my $p (@_) { if (!scalar(grep { $_ eq $p 
 our $format_break = " \n-";
 our %hint_hash;
 
+# CLASS->VERSION, CLASS->VERSION(WANTED)
+func class_version($o, $want = undef) {
+    my $k = ref($o) ne "" ? ref($o) : $o;
+    my $v = P5::sym_get($k . "::VERSION");
+    if (defined($want) && (!defined($v) || (0 + ($v =~ s/_//gr)) < (0 + $want))) {
+        my $vm = defined($v) ? $k . " version " . $want . " required--this is only version " . $v : $k . " does not define $" . $k . "::VERSION--version check failed";
+        $vm = P5::at_line($vm, core::caller(0));
+        if ($P5::on_die) { $P5::on_die->($vm); }
+        die($vm);
+    }
+    return $v;
+}
+
 # $o->${\ NAME}(LIST)
 func meth($m, $o, ...@a) { return ref($m) eq "CODE" ? $m->($o, @a) : $o->$m(@a); }
 
-func code($f) {
+func code($f, $pkg = "main") {
     if (ref($f) ne "") { return $f; }
     # what a module exports is settled when it is converted
     if ($f =~ /^Exporter::(?:import|export_to_level|export_ok_tags|export_tags)$/) { return func { return 1; }; }
-    if ($f !~ /::/) { $f = "main::" . $f; }
+    if ($f !~ /::/) { $f = $pkg . "::" . $f; }
     if ($P5::subs_code{$f}) { return $P5::subs_code{$f}; }
     return func { if (!$P5::subs_code{$f}) { die("Undefined subroutine &" . $f . " called\n"); } return $P5::subs_code{$f}->(@_); };
 }
@@ -473,6 +487,29 @@ func sym_hash($f) {
     return core::global_get($k);
 }
 
+# \&utf8::downgrade: is each character of the text a byte?
+func is_bytes($s, $quiet = 0) {
+    if (defined($s) && length($s) != core::byte_length($s) && $s =~ /[^\x{00}-\x{ff}]/) { if ($quiet) { return ""; } P5::die("Wide character in subroutine entry"); }
+    return 1;
+}
+
+# %{"PACKAGE::"} as a list: the names in the package, "Name::" for a package
+# below it. A copy: nothing can be stored in or deleted from a package with it.
+func stash($f) {
+    $f =~ s/^(?:main)?::(?=.)//;
+    while ($f =~ s/::::$/::/) { }
+    if ($f eq "" || $f eq "main::") { $f = "::"; }
+    my %h;
+    my $n = length($f);
+    foreach my $k (keys(%P5::subs_code), (map { $_ . "::" } keys(%P5::subs_mod)), core::global_keys()) {
+        my $x = $f eq "::" ? ($k =~ s/^main:://r) : $k;
+        if ($f ne "::") { if (index($x, $f) != 0) { next; } $x = substr($x, $n); }
+        if ($x =~ /^(\w+::)/) { $h{$1} = "*" . $1; }
+        elsif ($x =~ /^[\$\@%]?(\w+)$/) { $h{$1} = "*" . ($f eq "::" ? "main::" : $f) . $1; }
+    }
+    return \%h;
+}
+
 # These modules are part of the program; their own code may run later
 func late { foreach my $m (@_) { $P5::subs_mod{$m} = 1; } }
 
@@ -483,6 +520,8 @@ func load($m) {
     $n =~ s/\.pm$//;
     $n =~ s/\//::/g;
     if ($P5::subs_mod{$n}) { return 1; }
+    # a class of Strada's own library
+    if ($n =~ /^\w+(?:::\w+)*$/ && ($n)->can("new")) { return 1; }
     my $p = $n;
     $p =~ s/::/\//g;
     # (without a newline: programs look for the " at FILE line N." of Perl)
@@ -542,7 +581,8 @@ func utf8_downgrade($r, $ok = 0) {
 
 our %Config = (intsize => 4, ivsize => 8, uvsize => 8, nvsize => 8, ptrsize => 8, longsize => 8, doublesize => 8, byteorder => "12345678", path_sep => ":",
     osname => "linux", archname => core::uname()->{"machine"} . "-linux", sh => "/bin/sh", d_fork => "define", d_symlink => "define", d_flock => "define", d_link => "define", d_readlink => "define", d_alarm => "define", d_truncate => "define", useperlio => "define", ivtype => "long", version => "5.38.2",
-    sig_name => "ZERO HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS");
+    sig_name => "ZERO HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS NUM32 NUM33 RTMIN NUM35 NUM36 NUM37 NUM38 NUM39 NUM40 NUM41 NUM42 NUM43 NUM44 NUM45 NUM46 NUM47 NUM48 NUM49 NUM50 NUM51 NUM52 NUM53 NUM54 NUM55 NUM56 NUM57 NUM58 NUM59 NUM60 NUM61 NUM62 NUM63 RTMAX IOT CLD POLL",
+    sig_num => "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 6 17 29");
 
 # print with $, and $\
 func print {
@@ -891,9 +931,9 @@ func link($a, $b) { return P5::truth(core::link($a, $b) == 0); }
 
 func readdir_all($d) { my @l; while (defined(my $x = core::readdir_next($d))) { push(@l, $x); } return @l; }
 
-func seek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 0); }
+func seek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 1); }
 
-func sysseek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 0); }
+func sysseek($fh, $pos, $whence) { return P5::truth(core::seek($fh, $pos, $whence) == 1); }
 
 func truncate($f, $len) {
     if (ref($f) eq "" && typeof($f) eq "str") { return P5::truth(core::truncate($f, $len) == 0); }
@@ -1003,6 +1043,15 @@ func temp_fh($h) { return defined($h) && defined(blessed($h)) && $h->isa("File::
 
 # Perl's can() gives the method as a code reference
 func can($o, $m) {
+    if (scalar(@P5::subs_can) && defined($o) && (ref($o) eq "" || defined(blessed($o)))) {
+        my $k = ref($o) ne "" ? ref($o) : $o;
+        foreach my $p (@P5::subs_can) { if ($p eq $k || $k ne "" && $k->isa($p)) { return $P5::subs_code{$p . "::can"}->($o, $m); } }
+    }
+    return P5::can_base($o, $m);
+}
+
+# $self->SUPER::can(NAME) in a can() of a class of its own
+func can_base($o, $m) {
     if (!defined($o) || (ref($o) ne "" && !defined(blessed($o))) || ref($o) eq "" && $o eq "") { return undef; }     # (eq would call an overloaded "")
     my $d = P5::dyn_method(ref($o) ne "" ? ref($o) : $o, $m);
     if ($d) { return $d; }

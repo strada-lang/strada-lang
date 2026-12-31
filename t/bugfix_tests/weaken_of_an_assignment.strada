@@ -1,0 +1,50 @@
+# EXPECT: 1 0 | 0 | 0 | 0 | 0 | vck 1 | 1 0 | 1 0
+# core::weaken($h{k} = $ref) weakened a copy: the element stayed strong
+our $order = "";
+func v($r) { $order .= "v"; return $r; }
+func c($r) { $order .= "c"; return $r; }
+func k { $order .= "k"; return "k"; }
+func main() int {
+    my $n = {};
+    my $g = { a => 1 };
+    core::weaken($n->{graph} = $g);
+    print(core::isweak($n->{graph}) ? 1 : 0, " ");
+    $g = undef;
+    print(defined($n->{graph}) ? 1 : 0, " | ");
+    my $q = [1];
+    my $w;
+    core::weaken($w = $q);
+    $q = undef;
+    print(defined($w) ? 1 : 0, " | ");
+    my @a;
+    my $z = [2];
+    core::weaken($a[1] = $z);
+    $z = undef;
+    print(defined($a[1]) ? 1 : 0, " | ");
+    my $u;
+    my $y = [3];
+    core::weaken($u->{x}[2]{y} = $y);
+    $y = undef;
+    print(defined($u->{x}[2]{y}) ? 1 : 0, " | ");
+    my $p = [5];
+    core::weaken(my $m = $p);
+    $p = undef;
+    print(defined($m) ? 1 : 0, " | ");
+    my $h = {};
+    my $t = [6];
+    core::weaken(c($h)->{k()} = v($t));
+    print($order, " ", $h->{k}[0] == 6 ? 1 : 0, " | ");
+    my $s = [7];
+    my %f;
+    core::weaken($f{a} = $s) if !$f{a};
+    print($f{a}[0] == 7 ? 1 : 0, " ");
+    $s = undef;
+    print(defined($f{a}) ? 1 : 0, " | ");
+    my $o = [8];
+    core::weaken($f{b} //= $o);
+    core::weaken($f{b} //= v([9]));
+    print($f{b}[0] == 8 && $order eq "vck" ? 1 : 0, " ");
+    $o = undef;
+    say(defined($f{b}) ? 1 : 0);
+    return 0;
+}
