@@ -1,0 +1,11 @@
+# EXPECT: 1 1 0 1 -1
+# core::fileno of a socket is its descriptor (Perl); it was -1, so that
+# core::poll on it never answered.
+func main() int {
+    my $srv = core::socket_server(0); my $fd = core::fileno($srv);
+    my @o = ($fd > 2 ? 1 : 0, $fd == core::socket_fd($srv) ? 1 : 0, core::poll([{ "fd" => $fd, "events" => 1 }], 0));
+    my $c = core::socket_client("127.0.0.1", core::getsockname($srv)->{"port"});
+    push(@o, core::poll([{ "fd" => $fd, "events" => 1 }], 2000), core::fileno("x"));
+    say(join(" ", @o));
+    return 0;
+}

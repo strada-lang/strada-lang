@@ -7,6 +7,13 @@
 Changes you may notice (details in docs/LANGUAGE_GUIDE.md, "How an
 expression is evaluated" and "Integers and floating point"):
 
+- **`($a[0], shift(@a))`** gives the removed element twice, as in Perl
+  (2026-12-31); it gave the next element first. The same for `delete`, `pop`,
+  `splice` and `unshift` beside an element of the container.
+- **A weakened reference to an element** (`core::weaken($r = \$a[0])`) follows
+  assignments to the element and no longer keeps the array or hash alive
+  (2026-12-31).
+- **`core::fileno`** answers for sockets too (2026-12-31); it gave -1.
 - **Compiled programs are faster** (2026-12-31): closures 23%, `$h{"name" . $i}`
   10 to 15%, JSON 12%, text handling 5 to 6%, exceptions 5% fewer instructions.
 - **Profile-guided builds** (2026-12-31): `strada --pgo-record DIR`, run the

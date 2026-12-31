@@ -1,0 +1,25 @@
+# EXPECT: A,A A,A AA B,A 11 1,1 6,5 A,X N,Y 9,2 A-A K,A x=A
+# An element beside an operand that takes it, or one before it, out of its
+# container (`($a[0], shift(@a))`) is the element, wherever it goes (Perl):
+# both backends read the position afterwards and got the next element. An
+# assignment to the element in that operand is still seen. Checked against
+# Perl 5.38; more cases: t/perl_cases_test/set_moved.txt.
+func two($x, $y) { return $x . "," . $y; }
+func main() int {
+    my @o = ();
+    my @a = ("A", "B", "C"); my @l = ($a[0], shift(@a)); push(@o, join(",", @l));
+    @a = ("A", "B"); push(@o, two($a[0], shift(@a)));
+    @a = ("A", "B"); push(@o, $a[0] . shift(@a));
+    @a = ("A", "B"); push(@o, two($a[1], shift(@a)));
+    my %h = (k => 1); push(@o, $h{"k"} . delete($h{"k"}));
+    %h = (k => 1); push(@o, join(",", $h{"k"}, delete($h{"k"})));
+    my @n = (5, 6); push(@o, join(",", $n[1], splice(@n, 0, 1)));
+    @a = ("A"); my @b = ("X", "Y"); push(@o, two($a[0], shift(@b)));
+    push(@o, two($a[0], do { $a[0] = "N"; shift(@b); }));
+    %h = (a => 1, b => 2); push(@o, two($h{"a"}, do { $h{"a"} = 9; delete($h{"b"}); }));
+    @a = ("A", "B"); push(@o, sprintf("%s-%s", $a[0], shift(@a)));
+    my $q = { l => ["A", "B"], n => "K" }; push(@o, two($q->{"n"}, shift(@{$q->{"l"}})));
+    @a = ("A", "B"); my %t = (); $t{shift(@a)} = "x"; push(@o, "x=" . join("", keys(%t)));
+    say(join(" ", @o));
+    return 0;
+}

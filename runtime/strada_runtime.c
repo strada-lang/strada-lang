@@ -2787,6 +2787,40 @@ static void weak_registry_register(StradaValue *target, StradaValue *weak_ref) {
     pthread_mutex_unlock(&weak_registry_mutex);
 }
 
+/* take ref out of target's list (the mutex is held) */
+static void weak_registry_drop_locked(StradaValue *target, StradaValue *ref) {
+    StradaWeakBucket *bucket = weak_registry[weak_hash_ptr(target)];
+    while (bucket && bucket->target != target) bucket = bucket->next;
+    if (!bucket) return;
+    for (StradaWeakEntry **pp = &bucket->entries; *pp; pp = &(*pp)->next) {
+        if ((*pp)->weak_ref == ref) {
+            StradaWeakEntry *to_free = *pp;
+            *pp = to_free->next;
+            free(to_free);
+            return;
+        }
+    }
+}
+/* Weak references to elements (elem_ref_register): such a reference is in the
+ * list of the element's value and in that of the container, which it does not
+ * keep alive. ..._target_dies: 1 the container dies (the reference stops
+ * following; *key is for the caller to release), 2 only the value the element
+ * had (another one was stored), 0 not such a reference.
+ * Reached through pointers that elem_ref_add sets, so that a program without
+ * such references does not link the code. */
+static __attribute__((noinline, cold)) int elem_ref_target_dies(StradaValue *r, StradaValue *target, StradaValue **key);
+static __attribute__((noinline, cold)) void elem_ref_refollow(StradaValue *r, StradaValue *dying);
+static __attribute__((noinline, cold)) void elem_ref_forget(StradaValue *r);
+static __attribute__((noinline, cold)) void elem_ref_sync(StradaValue *r);
+static __attribute__((noinline, cold)) void elem_ref_weakened(StradaValue *from, StradaValue *weak);
+static __attribute__((noinline, cold)) void elem_ref_copied(StradaValue *from, StradaValue *to);
+typedef struct { StradaWeakEntry *again; StradaValue **keys; size_t nkeys; } ElemRefWeakDead;
+static void (*elem_ref_sync_fn)(StradaValue *r);
+static void (*elem_ref_weakened_fn)(StradaValue *from, StradaValue *weak);
+static void (*elem_ref_copied_fn)(StradaValue *from, StradaValue *to);
+static int (*elem_ref_weak_dies_fn)(ElemRefWeakDead *d, StradaWeakEntry *entry, StradaValue *target);
+static void (*elem_ref_weak_after_fn)(ElemRefWeakDead *d, StradaValue *target);
+
 /* Remove a specific weak ref from the registry (e.g., when weak ref itself is freed) */
 void strada_weak_registry_unregister(StradaValue *ref) {
     if (!ref || STRADA_IS_TAGGED_INT(ref) || !SV_IS_WEAK(ref)
@@ -2795,50 +2829,48 @@ void strada_weak_registry_unregister(StradaValue *ref) {
     StradaValue *target = (ref->flags & STRADA_SVf_CELL_REF)
         ? STRADA_CELL_SV_FROM_SLOT((StradaValue **)ref->value.ptr)
         : ref->value.rv;
-    unsigned int idx = weak_hash_ptr(target);
     pthread_mutex_lock(&weak_registry_mutex);
-
-    StradaWeakBucket *bucket = weak_registry[idx];
-    while (bucket && bucket->target != target) {
-        bucket = bucket->next;
-    }
-    if (bucket) {
-        StradaWeakEntry **pp = &bucket->entries;
-        while (*pp) {
-            if ((*pp)->weak_ref == ref) {
-                StradaWeakEntry *to_free = *pp;
-                *pp = to_free->next;
-                free(to_free);
-                break;
-            }
-            pp = &(*pp)->next;
-        }
-    }
-
+    weak_registry_drop_locked(target, ref);
     pthread_mutex_unlock(&weak_registry_mutex);
 }
 
 static void strada_intern_release(char *s);
 
 /* Called when a target value is being freed - nullifies all weak references to it */
+static void weak_registry_target_dies(StradaValue *target, unsigned int idx);
 void strada_weak_registry_remove_target(StradaValue *target) {
     if (!target || STRADA_IS_TAGGED_INT(target)) return;
     unsigned int idx = weak_hash_ptr(target);
     pthread_mutex_lock(&weak_registry_mutex);
-
+    if (weak_registry[idx]) weak_registry_target_dies(target, idx);
+    else pthread_mutex_unlock(&weak_registry_mutex);
+}
+/* (apart, so that the common case above saves no registers; unlocks) */
+static __attribute__((noinline)) void weak_registry_target_dies(StradaValue *target, unsigned int idx) {
     StradaWeakBucket **bp = &weak_registry[idx];
     while (*bp) {
         if ((*bp)->target == target) {
             StradaWeakBucket *bucket = *bp;
             /* Nullify all weak references pointing to this target */
+            ElemRefWeakDead dead = { NULL, NULL, 0 };
             StradaWeakEntry *entry = bucket->entries;
             while (entry) {
                 StradaWeakEntry *next = entry->next;
+                if (entry->weak_ref && (entry->weak_ref->flags & STRADA_SVf_ELEM_REF) && elem_ref_weak_dies_fn
+                    && elem_ref_weak_dies_fn(&dead, entry, target)) {
+                    entry = next;
+                    continue;
+                }
                 if (entry->weak_ref) {
                     if (entry->weak_ref->flags & STRADA_SVf_CELL_REF) {
-                        entry->weak_ref->type = STRADA_UNDEF;
+                        /* (one the cycle collector has on its list stays a
+                         * reference to nothing: struct_size is its place there,
+                         * and only a reference is taken off when it is freed) */
+                        if (!(entry->weak_ref->flags & STRADA_SVf_CC_BUFFERED)) {
+                            entry->weak_ref->type = STRADA_UNDEF;
+                            entry->weak_ref->struct_size = 0;
+                        }
                         entry->weak_ref->flags &= (uint16_t)~STRADA_SVf_CELL_REF;
-                        entry->weak_ref->struct_size = 0;
                         if (entry->weak_ref->meta) {
                             entry->weak_ref->meta->is_weak = 0;
                         }
@@ -2860,6 +2892,7 @@ void strada_weak_registry_remove_target(StradaValue *target) {
             *bp = bucket->next;
             free(bucket);
             pthread_mutex_unlock(&weak_registry_mutex);
+            if (dead.keys || dead.again) elem_ref_weak_after_fn(&dead, target);
             return;
         }
         bp = &(*bp)->next;
@@ -2946,6 +2979,8 @@ void strada_weaken(StradaValue **ref_ptr) {
 
     if (ref->type == STRADA_REF) {
         if (SV_IS_WEAK(ref)) return;  /* Already weak */
+        int elem = (ref->flags & STRADA_SVf_ELEM_REF) != 0;
+        if (elem) elem_ref_sync_fn(ref);
 
         StradaValue *target = ref->value.rv;
         if (!target || STRADA_IS_TAGGED_INT(target)) return;
@@ -2969,6 +3004,7 @@ void strada_weaken(StradaValue **ref_ptr) {
             wm->is_weak = 1;
             *ref_ptr = weak_ref;
             weak_registry_register(target, weak_ref);
+            if (elem) elem_ref_weakened_fn(ref, weak_ref);
             strada_decref(ref);
         } else {
             /* ref->refcount == 1 and target->refcount > 1: convert in-place.
@@ -2983,6 +3019,7 @@ void strada_weaken(StradaValue **ref_ptr) {
             m->is_weak = 1;
             weak_registry_register(target, ref);
             strada_decref(target);
+            if (elem) elem_ref_weakened_fn(ref, ref);
         }
     }
 }
@@ -2999,8 +3036,10 @@ StradaValue *strada_strong_copy_take(StradaValue *sv) {
         return tv;
     }
     if (sv->type != STRADA_REF || !SV_IS_WEAK(sv)) return sv;
-    if ((sv->flags & STRADA_SVf_CELL_REF) || strada_is_slot_ref(sv)) return sv;
-    StradaValue *target = sv->value.rv;
+    if (sv->flags & STRADA_SVf_ELEM_REF) elem_ref_sync_fn(sv);
+    int cell = (sv->flags & STRADA_SVf_CELL_REF) != 0;
+    if (cell ? !sv->value.ptr : strada_is_slot_ref(sv)) return sv;
+    StradaValue *target = cell ? STRADA_CELL_SV_FROM_SLOT((StradaValue **)sv->value.ptr) : sv->value.rv;
     if (!target) {           /* dead weak ref: undef */
         strada_decref(sv);
         return strada_new_undef();
@@ -3008,7 +3047,12 @@ StradaValue *strada_strong_copy_take(StradaValue *sv) {
     StradaValue *r = strada_value_alloc();
     r->type = STRADA_REF;
     r->refcount = 1;
-    r->value.rv = target;
+    if (cell) {
+        r->value.ptr = sv->value.ptr;
+        r->flags |= STRADA_SVf_CELL_REF;
+    } else {
+        r->value.rv = target;
+    }
     strada_incref(target);
     const char *bp = SV_BLESSED(sv);
     if (bp) {
@@ -3018,6 +3062,7 @@ StradaValue *strada_strong_copy_take(StradaValue *sv) {
             m->blessed_immortal = 1;
         }
     }
+    if (sv->flags & STRADA_SVf_ELEM_REF) elem_ref_copied_fn(sv, r);
     strada_decref(sv);
     return r;
 }
@@ -13561,7 +13606,11 @@ int strada_defined_bool(StradaValue *sv) {
         return r;
     }
     if (sv->type == STRADA_UNDEF) return 0;
-    if (sv->type == STRADA_REF && sv->value.rv == NULL) return 0;
+    if (sv->type == STRADA_REF && sv->value.rv == NULL) {
+        /* (a weakened reference to an element that got another value) */
+        if (sv->flags & STRADA_SVf_ELEM_REF) elem_ref_sync_fn(sv);
+        return sv->value.rv != NULL;
+    }
     return 1;
 }
 
@@ -14874,6 +14923,7 @@ StradaValue* strada_release(StradaValue *ref) {
             if (ref->value.rv) {
                 strada_weak_registry_unregister(ref);
             }
+            if (ref->flags & STRADA_SVf_ELEM_REF) elem_ref_forget(ref);
             if (ref->meta) ref->meta->is_weak = 0;
             ref->flags &= (uint16_t)~STRADA_SVf_CELL_REF;
             ref->value.rv = strada_new_undef();
@@ -31118,11 +31168,13 @@ static int elem_needs_own(StradaValue *e) {
  * points (strada_deref, strada_deref_set, strada_deref_inc) first point it
  * at the value the position holds now. Costs nothing for other references
  * (one flag test where the slot-reference test already is) and nothing on
- * element stores. Kept difference from Perl: after shift / splice / unshift
- * the reference follows the index, not the element that moved; a deleted
- * key or an index past the end leaves it on the value it last saw. */
-typedef struct { StradaValue *ref; StradaValue *cont; StradaValue *key; int64_t idx; } ElemRefEnt;
+ * element stores. After shift / splice / unshift it follows the element that
+ * moved (elem_ref_moved); a removed one leaves it on the value it last saw.
+ * weak: the reference was weakened; the entry does not own the container, and
+ * the reference is in the container's list of weak references as well. */
+typedef struct { StradaValue *ref; StradaValue *cont; StradaValue *key; int64_t idx; int weak; } ElemRefEnt;
 static ElemRefEnt *elem_ref_tab = NULL;
+static void elem_ref_add(StradaValue *r, StradaValue *cont, StradaValue *key, int64_t idx, int weak);
 static size_t elem_ref_cap = 0;
 static pthread_mutex_t elem_ref_mu = PTHREAD_MUTEX_INITIALIZER;
 static inline size_t elem_ref_h(StradaValue *r) { return (size_t)(((uintptr_t)r >> 4) * 0x9E3779B97F4A7C15ull); }
@@ -31142,7 +31194,7 @@ static void elem_ref_put(ElemRefEnt e) {
 }
 /* remove r's entry; returns it (ref NULL when there was none) */
 static ElemRefEnt elem_ref_take(StradaValue *r) {
-    ElemRefEnt out = { NULL, NULL, NULL, 0 };
+    ElemRefEnt out = { NULL, NULL, NULL, 0, 0 };
     ElemRefEnt *e = elem_ref_find(r);
     if (!e) return out;
     out = *e;
@@ -31161,13 +31213,109 @@ static ElemRefEnt elem_ref_take(StradaValue *r) {
     }
     return out;
 }
+/* release what an entry taken out of the table held */
+static void elem_ref_drop(ElemRefEnt e) {
+    if (!e.ref) return;
+    if (e.weak) {
+        pthread_mutex_lock(&weak_registry_mutex);
+        weak_registry_drop_locked(e.cont, e.ref);
+        pthread_mutex_unlock(&weak_registry_mutex);
+    } else if (e.cont) {
+        strada_decref(e.cont);
+    }
+    if (e.key) strada_decref(e.key);
+}
+static int elem_ref_target_dies(StradaValue *r, StradaValue *target, StradaValue **key) {
+    int how = 0;
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(r);
+    if (ep && ep->weak) {
+        how = 2;
+        if (ep->cont == target) {
+            *key = elem_ref_take(r).key;
+            r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
+            how = 1;
+        }
+    }
+    pthread_mutex_unlock(&elem_ref_mu);
+    return how;
+}
+static __thread StradaValue *elem_ref_dying = NULL;
+static void elem_ref_refollow(StradaValue *r, StradaValue *dying) {
+    StradaValue *saved = elem_ref_dying;
+    elem_ref_dying = dying;
+    elem_ref_sync(r);
+    elem_ref_dying = saved;
+}
+/* one entry of the dying target's list (the registry's mutex is held); 1: the
+ * element has another value, look again after the unlock (the entry is kept) */
+static __attribute__((noinline, cold)) int elem_ref_weak_dies(ElemRefWeakDead *d, StradaWeakEntry *entry, StradaValue *target) {
+    StradaValue *wr = entry->weak_ref, *key = NULL;
+    int how = elem_ref_target_dies(wr, target, &key);
+    if (how == 1) {
+        if (wr->value.rv) weak_registry_drop_locked(wr->value.rv, wr);
+        if (key) {
+            d->keys = (StradaValue **)realloc(d->keys, (d->nkeys + 1) * sizeof(*d->keys));
+            d->keys[d->nkeys++] = key;
+        }
+    } else if (how == 2) {
+        wr->value.rv = NULL;
+        entry->next = d->again;
+        d->again = entry;
+        return 1;
+    }
+    return 0;
+}
+static __attribute__((noinline, cold)) void elem_ref_weak_after(ElemRefWeakDead *d, StradaValue *target) {
+    for (size_t i = 0; i < d->nkeys; i++) strada_decref(d->keys[i]);
+    free(d->keys);
+    for (StradaWeakEntry *e = d->again, *nx; e; e = nx) {
+        nx = e->next;
+        elem_ref_refollow(e->weak_ref, target);
+        free(e);
+    }
+}
+/* `weak` is the weak reference strada_weaken made of `from` (or is from) */
+static void elem_ref_weakened(StradaValue *from, StradaValue *weak) {
+    StradaValue *cont = NULL;
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(from);
+    if (ep && !ep->weak) {
+        cont = ep->cont;
+        if (from == weak) ep->weak = 1;
+    }
+    ElemRefEnt e = {0};
+    if (ep) e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    if (!cont) return;
+    if (from != weak) elem_ref_add(weak, cont, e.key, e.idx, 1);
+    weak_registry_register(cont, weak);
+    if (from == weak) strada_decref(cont);
+}
+/* a strong copy of a weak reference follows the element too */
+static void elem_ref_copied(StradaValue *from, StradaValue *to) {
+    pthread_mutex_lock(&elem_ref_mu);
+    ElemRefEnt *ep = elem_ref_find(from);
+    ElemRefEnt e = {0};
+    if (ep) e = *ep;
+    pthread_mutex_unlock(&elem_ref_mu);
+    if (ep) elem_ref_add(to, e.cont, e.key, e.idx, 0);
+}
 static __attribute__((noinline, cold)) void *elem_ref_place(StradaValue *r);
 static __attribute__((noinline, cold)) char *elem_ref_text(StradaValue *r);
 static __attribute__((noinline, cold)) int elem_ref_holds_ref(StradaValue *r);
 static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, StradaValue *key) {
+    elem_ref_sync_fn = elem_ref_sync;
+    elem_ref_weakened_fn = elem_ref_weakened;
+    elem_ref_copied_fn = elem_ref_copied;
+    elem_ref_weak_dies_fn = elem_ref_weak_dies;
+    elem_ref_weak_after_fn = elem_ref_weak_after;
     elem_ref_place_fn = elem_ref_place; elem_ref_text_fn = elem_ref_text; elem_ref_holds_ref_fn = elem_ref_holds_ref;
     if (!r || STRADA_IS_TAGGED_INT(r) || r->type != STRADA_REF || SV_IS_WEAK(r)
         || (r->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) return;
+    elem_ref_add(r, cont, key, idx, 0);
+}
+static void elem_ref_add(StradaValue *r, StradaValue *cont, StradaValue *key, int64_t idx, int weak) {
     StradaValue *kcopy = NULL;
     if (key) {
         /* a private copy of the key's bytes (a NUL included) */
@@ -31189,13 +31337,13 @@ static void elem_ref_register(StradaValue *r, StradaValue *cont, int64_t idx, St
         for (size_t i = 0; i < ocap; i++) if (otab[i].ref) elem_ref_put(otab[i]);
         free(otab);
     }
-    ElemRefEnt e = { r, cont, kcopy, idx };
-    strada_incref(cont);
+    ElemRefEnt e = { r, cont, kcopy, idx, weak };
+    if (!weak) strada_incref(cont);
     elem_ref_put(e);
     elem_ref_n++;
     r->flags |= STRADA_SVf_ELEM_REF;
     pthread_mutex_unlock(&elem_ref_mu);
-    if (stale.ref) { strada_decref(stale.cont); if (stale.key) strada_decref(stale.key); }
+    elem_ref_drop(stale);
 }
 /* The array is about to lose `removed` elements at `off` and gain
  * `inserted` there. A reference to a removed element is pointed at that
@@ -31216,11 +31364,21 @@ static void elem_ref_to_cell(StradaValue *r, StradaValue *cell) {
     r->value.ptr = (void *)&cell->value.rv;
     r->flags = (uint16_t)((r->flags & ~STRADA_SVf_ELEM_REF) | STRADA_SVf_CELL_REF);
 }
+/* the same for a weakened one: it goes when no strong reference holds the
+ * cell (no lock may be held) */
+static void elem_ref_weak_to_cell(StradaValue *r, StradaValue *cell) {
+    if (r->value.rv) strada_weak_registry_unregister(r);
+    r->value.ptr = (void *)&cell->value.rv;
+    r->flags = (uint16_t)((r->flags & ~STRADA_SVf_ELEM_REF) | STRADA_SVf_CELL_REF);
+    weak_registry_register(cell, r);
+}
 static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size_t off, size_t removed, size_t inserted) {
     StradaValue **gone = NULL;
     size_t ngone = 0, cgone = 0;
     StradaValue **drop = NULL;
     size_t ndrop = 0, cdrop = 0;
+    ElemRefEnt *weak = NULL;
+    size_t nweak = 0;
     /* one cell per removed position (elem_ref_new_cell) */
     StradaValue **own = NULL;
     pthread_mutex_lock(&elem_ref_mu);
@@ -31231,10 +31389,10 @@ static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size
         if ((size_t)e->idx < off + removed) {
             StradaValue *r = e->ref;
             StradaValue *cur = ((size_t)e->idx < av->size) ? av->elements[av->head + e->idx] : NULL;
+            size_t oi = (size_t)e->idx - off;
+            if (!own) own = (StradaValue **)calloc(removed, sizeof(*own));
+            if (!own[oi]) own[oi] = elem_ref_new_cell(cur);
             if (!SV_IS_WEAK(r)) {
-                size_t oi = (size_t)e->idx - off;
-                if (!own) own = (StradaValue **)calloc(removed, sizeof(*own));
-                if (!own[oi]) own[oi] = elem_ref_new_cell(cur);
                 if (ndrop == cdrop) { cdrop = cdrop ? cdrop * 2 : 8; drop = (StradaValue **)realloc(drop, cdrop * sizeof(*drop)); }
                 drop[ndrop++] = r->value.rv;
                 elem_ref_to_cell(r, own[oi]);
@@ -31248,13 +31406,22 @@ static __attribute__((noinline, cold)) void elem_ref_moved(StradaArray *av, size
     for (size_t i = 0; i < ngone; i++) {
         ElemRefEnt e = elem_ref_take(gone[i]);
         gone[i]->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
-        if (e.ref) {
+        if (e.weak) {
+            /* (after the unlock: the registry's mutex is taken before ours) */
+            weak = (ElemRefEnt *)realloc(weak, (nweak + 1) * sizeof(*weak));
+            weak[nweak++] = e;
+        } else if (e.ref) {
             if (ndrop + 2 > cdrop) { cdrop = cdrop ? cdrop * 2 + 2 : 8; drop = (StradaValue **)realloc(drop, cdrop * sizeof(*drop)); }
             drop[ndrop++] = e.cont;
             if (e.key) drop[ndrop++] = e.key;
         }
     }
     pthread_mutex_unlock(&elem_ref_mu);
+    for (size_t i = 0; i < nweak; i++) {
+        elem_ref_drop(weak[i]);
+        elem_ref_weak_to_cell(weak[i].ref, own[(size_t)weak[i].idx - off]);
+    }
+    free(weak);
     for (size_t i = 0; i < ndrop; i++) if (drop[i]) strada_decref(drop[i]);
     if (own) {
         for (size_t i = 0; i < removed; i++) if (own[i]) strada_decref(own[i]);
@@ -31284,9 +31451,11 @@ static __attribute__((noinline, cold)) void elem_ref_key_gone(StradaHash *hv, co
         StradaValue *r = found[i];
         elem_ref_sync(r);
         elem_ref_forget(r);
-        if (!SV_IS_WEAK(r)) {
+        if (!own) own = elem_ref_new_cell(r->value.rv);
+        if (SV_IS_WEAK(r)) {
+            elem_ref_weak_to_cell(r, own);
+        } else {
             StradaValue *old = r->value.rv;
-            if (!own) own = elem_ref_new_cell(old);
             elem_ref_to_cell(r, own);
             if (old) strada_decref(old);
         }
@@ -31302,6 +31471,7 @@ static __attribute__((noinline, cold)) int elem_ref_detach(StradaValue *r, Strad
     pthread_mutex_unlock(&elem_ref_mu);
     r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
     if (!e.ref) return 0;
+    if (e.weak) { elem_ref_drop(e); return 0; }
     *cont = e.cont; *key = e.key;
     return 1;
 }
@@ -31311,7 +31481,7 @@ static __attribute__((noinline, cold)) void elem_ref_forget(StradaValue *r) {
     ElemRefEnt e = elem_ref_take(r);
     pthread_mutex_unlock(&elem_ref_mu);
     r->flags &= (uint16_t)~STRADA_SVf_ELEM_REF;
-    if (e.ref) { strada_decref(e.cont); if (e.key) strada_decref(e.key); }
+    elem_ref_drop(e);
 }
 static StradaValue *elem_own_value(StradaValue *e);
 static int elem_needs_own(StradaValue *e);
@@ -31355,7 +31525,7 @@ static __attribute__((noinline, cold)) void elem_ref_sync(StradaValue *r) {
     } else {
         return;
     }
-    if (!cur || STRADA_IS_TAGGED_INT(cur)) return;
+    if (!cur || STRADA_IS_TAGGED_INT(cur) || cur == elem_ref_dying) return;
     if (SV_IS_WEAK(r)) {
         /* a weakened reference owns nothing: move its registration */
         if (r->value.rv) strada_weak_registry_unregister(r);
@@ -39037,6 +39207,7 @@ StradaValue* strada_ferror(StradaValue *fh) {
 }
 
 StradaValue* strada_fileno(StradaValue *fh) {
+    if (fh && !STRADA_IS_TAGGED_INT(fh) && fh->type == STRADA_SOCKET) return strada_new_int(strada_socket_fd(fh));
     if (!fh || STRADA_IS_TAGGED_INT(fh) || fh->type != STRADA_FILEHANDLE || !fh->value.fh) {
         return strada_new_int(-1);
     }

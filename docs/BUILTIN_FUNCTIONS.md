@@ -299,7 +299,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 | `core::rewind(fh)` | `scalar → int` | rewind(3). |
 | `core::clearerr(fh)` | `scalar → void` | clearerr(3). |
 | `core::ferror(fh)` | `scalar → int` | ferror(3). |
-| `core::fileno(fh)` | `scalar → int` | Underlying fd. |
+| `core::fileno(fh)` | `scalar → int` | Underlying fd of a file handle or socket; -1 for anything else. |
 | `core::fread(fh [, len])` | `scalar [, int] → str` | With len, read up to len bytes from the current position; without it, read the whole file behind fh (from the start). |
 | `core::fwrite(fh, data [, len])` | `scalar, str [, int] → void` | Write data to fh (only the first len bytes when len is given). |
 | `core::fgetc(fh)` | `scalar → int` | Read one char (-1 on EOF). |

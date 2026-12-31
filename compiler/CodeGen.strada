@@ -4487,19 +4487,25 @@ func hold_in_key(scalar $cg, scalar $n) int {
 # 2 a `.` chain of nothing else (an interpolated string too). Perl reads the
 # variables of both when the store runs, after SUB; 0 is any other value, which
 # is computed before SUB. vm_asg_value_late in vm_compiler.c: change both.
-func asg_value_late(scalar $cg, scalar $v, int $depth) int {
+func asg_value_late(scalar $cg, scalar $v, int $depth, scalar $sub) int {
     if (!$v || reftype($v) ne "HASH" || $depth > 60) { return 0; }
     my int $t = $v->{"type"} + 0;
     if ($t == NODE_INT_LITERAL() || $t == NODE_NUM_LITERAL() || $t == NODE_STR_LITERAL()) { return 1; }
     if ($t == NODE_BINARY_OP() && "" . $v->{"op"} eq ".") {
         # "$x" alone is the text of $x, computed
         if ($depth == 0 && $v->{"left"}->{"type"} == NODE_STR_LITERAL() && "" . $v->{"left"}->{"value"} eq "") { return 0; }
-        if (asg_value_late($cg, $v->{"left"}, $depth + 1) == 0) { return 0; }
-        if (asg_value_late($cg, $v->{"right"}, $depth + 1) == 0) { return 0; }
+        if (asg_value_late($cg, $v->{"left"}, $depth + 1, $sub) == 0) { return 0; }
+        if (asg_value_late($cg, $v->{"right"}, $depth + 1, $sub) == 0) { return 0; }
         return 2;
     }
     # ($y[f()]: f runs before SUB)
     if (ord_is_late_form($cg, $v) == 0 || bx_has_effect($v, 0) == 1) { return 0; }
+    if ($sub) {
+        # ($b[shift(@a)] = $a[0]: the element that was first)
+        my array @avl = ();
+        push(@avl, $sub);
+        if (ord_read_early($cg, $v, \@avl, 0) == 1) { return 0; }
+    }
     return 1;
 }
 
@@ -4548,7 +4554,7 @@ func gen_assign_pre(scalar $cg, scalar $expr, scalar $target, int $target_type) 
     my int $c_eff = bx_has_effect($cont, 0);
     my int $v_late = 0;
     if ($k_eff == 1 || $c_eff == 1) {
-        $v_late = asg_value_late($cg, $val, 0);
+        $v_late = asg_value_late($cg, $val, 0, $key);
         if ($v_late == 0) { $pre_v = 1; }
     }
     if ($pre_v == 0 && $v_late == 0 && $val && reftype($val) eq "HASH" && $key && reftype($key) eq "HASH"
@@ -10966,6 +10972,8 @@ func ord_open(scalar $cg, scalar $ops) void {
                 $m->{"ord_id"} = $id;
                 $m->{"ord_n"} = $i + 1;
                 $m->{"ord_sub"} = 0;
+                $m->{"ord_early"} = 0;
+                if ($i < $last_imp) { $m->{"ord_early"} = ord_read_early($cg, $m, $ops, $i + 1); }
             }
             $i = $i + 1;
         }
@@ -11150,6 +11158,90 @@ func ord_is_late_form(scalar $cg, scalar $e) int {
         return 0;
     }
     if (ord_late_root($e)) { return 1; }
+    return 0;
+}
+
+# What the operands behind an element operand do to containers, noted in %$st:
+# "same" removes from or shifts the container of the element, "other" another
+# one, "write" assigns something in the element's container, "code" runs code
+# that may assign anything. vm_lr_moves in vm_compiler.c: change both.
+func ord_moves(scalar $cg, scalar $n, scalar $elem, str $root, scalar $st, int $depth) void {
+    if (!$n || $depth > 60) { return; }
+    my str $rt = reftype($n);
+    if ($rt eq "ARRAY") {
+        my int $ai = 0;
+        my int $an = size($n);
+        while ($ai < $an) { ord_moves($cg, $n->[$ai], $elem, $root, $st, $depth + 1); $ai = $ai + 1; }
+        return;
+    }
+    if ($rt ne "HASH" || $n->{"om_w"}) { return; }
+    my int $t = $n->{"type"} + 0;
+    if ($t == NODE_ANON_FUNC()) { return; }
+    my scalar $tg = 0;
+    my int $removes = 0;
+    if ($t == NODE_CALL()) {
+        my str $nm = "" . $n->{"name"};
+        if ($nm eq "shift" || $nm eq "pop" || $nm eq "splice" || $nm eq "unshift" || $nm eq "delete") {
+            $removes = 1;
+            $tg = $n->{"args"}->[0];
+            if ($nm eq "delete" && $tg) {
+                # another key of the same hash, both written out: not this one
+                my scalar $k1 = $tg->{"key"};
+                my scalar $k2 = $elem->{"key"};
+                my scalar $c1 = $tg->{"hash"} || $tg->{"ref"};
+                my scalar $c2 = $elem->{"hash"} || $elem->{"ref"};
+                if ($k1 && $k2 && $c1 && $c2 && $c1->{"type"} == NODE_VARIABLE() && $c2->{"type"} == NODE_VARIABLE() && $k1->{"type"} == NODE_STR_LITERAL() && $k2->{"type"} == NODE_STR_LITERAL()
+                    && ("" . $k1->{"value"}) ne ("" . $k2->{"value"})) { $removes = 0; $tg = 0; }
+            }
+        } elsif ($n->{"sem_fn_key"}) { $st->{"code"} = 1; }
+    } elsif ($t == NODE_METHOD_CALL() || $t == NODE_DYN_METHOD_CALL() || $t == NODE_SUPER_CALL() || $t == NODE_CLOSURE_CALL()) {
+        $st->{"code"} = 1;
+    } elsif ($t == NODE_ASSIGN() || $t == NODE_REGEX_SUBST() || $t == NODE_TR()) {
+        $tg = $n->{"target"};
+        $st->{"code"} = 1;
+    } elsif ($t == NODE_INCREMENT()) { $tg = $n->{"operand"}; $st->{"code"} = 1; }
+    if ($removes == 1 && !$tg) { $st->{"other"} = 1; }
+    if ($tg && reftype($tg) eq "HASH") {
+        if ($tg->{"type"} == NODE_DEREF_SCALAR() && $tg->{"ref"}) { $tg = $tg->{"ref"}; }
+        my scalar $tr = ord_late_root($tg);
+        my int $same = 0;
+        if ($tr) { if (("" . $tr->{"name"}) eq $root) { $same = 1; } }
+        if ($removes == 1) { if ($same == 1) { $st->{"same"} = 1; } else { $st->{"other"} = 1; } }
+        elsif ($same == 1) { $st->{"write"} = 1; }
+    }
+    $n->{"om_w"} = 1;
+    my array @om_klist = keys(%{$n});
+    my scalar $om_ks = \@om_klist;
+    my int $kn = size($om_ks);
+    my int $k = 0;
+    while ($k < $kn) {
+        my scalar $v = $n->{$om_ks->[$k]};
+        if (is_ref($v) == 1) { ord_moves($cg, $v, $elem, $root, $st, $depth + 1); }
+        $k = $k + 1;
+    }
+    $n->{"om_w"} = 0;
+}
+
+# 1 when the element operand $elem must be read where it is written, because a
+# later operand ($later, from index $from) takes elements out of its container:
+# `($a[0], shift(@a))`, `$h{k} . delete($h{k})`. Perl's operand is the element
+# itself, wherever it goes; read late, the position would hold another one.
+func ord_read_early(scalar $cg, scalar $elem, scalar $later, int $from) int {
+    if (!$elem || !$later || reftype($elem) ne "HASH") { return 0; }
+    my scalar $e = $elem;
+    if ($e->{"type"} == NODE_CALL() && "" . $e->{"name"} eq "__strong_copy") { $e = $e->{"args"}->[0]; }
+    my int $t = $e->{"type"} + 0;
+    if ($t != NODE_SUBSCRIPT() && $t != NODE_HASH_ACCESS() && $t != NODE_DEREF_ARRAY() && $t != NODE_DEREF_HASH()) { return 0; }
+    my scalar $root = ord_late_root($e);
+    if (!$root) { return 0; }
+    my hash %om = ();
+    my scalar $st = \%om;
+    my int $i = $from;
+    my int $n = size($later);
+    while ($i < $n) { ord_moves($cg, $later->[$i], $e, "" . $root->{"name"}, $st, 0); $i = $i + 1; }
+    if ($st->{"write"}) { return 0; }
+    if ($st->{"same"}) { return 1; }
+    if ($st->{"other"} && !$st->{"code"}) { return 1; }
     return 0;
 }
 
@@ -11484,7 +11576,7 @@ func ord_hoist(scalar $cg, scalar $expr, int $kind) int {
     my int $late = 0;
     my int $late_max = $reg->{"last"} + 0;
     if (($cg->{"uses_tie"} + 0) != 0) { $late_max = $late_max + 1; }
-    if ($sub == 0 && $slot <= $late_max && ord_is_late_form($cg, $expr) == 1) {
+    if ($sub == 0 && $slot <= $late_max && !$expr->{"ord_early"} && ord_is_late_form($cg, $expr) == 1) {
         ord_late_parts($cg, $expr, $oid, $slot);
         if (($cg->{"uses_tie"} + 0) == 0) { return 0; }
         # Reading a tied variable or element runs its FETCH, and C does not

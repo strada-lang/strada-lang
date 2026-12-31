@@ -1,0 +1,55 @@
+# Weakened references to elements and to captured variables
+package D; func new($c, $n) { return bless({ "n" => $n }, "D"); } func DESTROY($s) { $main::log .= "destroy " . $s->{"n"}; }
+package main;
+our $log = "";
+func t($r) { return defined($r) ? $$r : "gone"; }
+func keep() {
+    my @v = (1, 2); my $r = \$v[0]; core::weaken($r); my $s = $r;     # a copy is strong
+    $v[0] = 3; my $n = core::isweak($r) . " " . core::isweak($s);
+    return $n;
+}
+func elements() {
+    my @o = ();
+    my @a = (1, 2); my $r = \$a[0]; core::weaken($r); my $x = t($r); $a[0] = 5; push(@o, $x . " " . t($r));
+    my %h = (k => "x"); my $q = \$h{"k"}; core::weaken($q); $h{"k"} = "y"; $x = t($q); $$q = "z"; $x .= " " . $h{"k"}; delete($h{"k"}); push(@o, $x . " " . t($q));
+    my $u; { my @in = (1); $u = \$in[0]; core::weaken($u); $x = t($u); } push(@o, $x . " " . t($u));
+    { my $d = D->new("self"); $d->{"me"} = \$d->{"n"}; core::weaken($d->{"me"}); } core::gc_collect(); push(@o, $log);
+    my $sh = "shared"; { my %in = (k => $sh); $u = \$in{"k"}; core::weaken($u); $x = t($u); } push(@o, $x . " " . t($u));
+    my @b = (1, 2, 3); my $s = \$b[1]; my $w = $s; core::weaken($w); $b[1] = "new"; $x = t($w); splice(@b, 1, 1); $s = undef; push(@o, $x . " " . t($w));
+    @b = (1, 2, 3); $w = \$b[1]; core::weaken($w); $x = t($w); $b[1] = "again"; push(@o, $x . " " . t($w));
+    unshift(@b, 0); $b[2] = "moved"; $x = t($w); splice(@b, 2, 1); push(@o, $x . " " . t($w));
+    my @c = ("p"); my $v = \$c[0]; core::weaken($v); $x = t($v); @c = ("q"); push(@o, $x . " " . t($v));
+    my %g = (a => 1); $u = \$g{"a"}; core::weaken($u); $g{"a"}++; $g{"a"} .= "x"; $g{"b"} = 1; $x = t($u); $$u = "set"; $x .= " " . $g{"a"}; %g = (); push(@o, $x . " " . t($u));
+    my @m = (1); my $n = \$m[0]; core::weaken($n); my $strong = $n; @m = (); push(@o, t($n) . " " . t($strong));
+    my @z = ([1], [2]); my $zz = \$z[0]; core::weaken($zz); $z[0] = [9]; push(@o, $$zz->[0]);
+    push(@o, keep());
+    my $e = { "l" => [1, 2] }; $e->{"me"} = \$e->{"l"}[1]; core::weaken($e->{"me"}); $e->{"l"}[1] = 7; my $m2 = $e->{"l"}; $u = \$m2->[1]; core::weaken($u); $m2 = undef; $e = undef; push(@o, t($u));
+    say(join(" | ", @o));
+    return 0;
+}
+func captured() {
+    my @o = (); my $s;
+    { my $x = 5; my $f = func () { return $x; }; my $r = \$x; core::weaken($r); $s = $r; push(@o, core::isweak($r) . core::isweak($s)); }
+    push(@o, defined($s) ? $$s : "gone");
+    my %h; { my $y = 6; my $g = func () { $y++; return $y; }; $h{"r"} = \$y; core::weaken($h{"r"}); $g->(); push(@o, ${$h{"r"}}); }
+    push(@o, defined($h{"r"}) ? "alive" : "gone");
+    my $w; { my $z = 1; my $k = func () { return $z; }; my $q = \$z; $w = $q; core::weaken($w); $q = undef; }
+    push(@o, defined($w) ? "alive" : "gone");
+    say(join(" ", @o));
+    return 0;
+}
+func stores() {
+    my $n = 0;
+    for (my $i = 0; $i < 200; $i++) {
+        my @a = ("a" . $i, "b" . $i, [$i]); my %h = ("k" . $i => "v" . $i);
+        my @w = (\$a[0], \$a[1], \$a[2], \$h{"k" . $i}); foreach my $j (0..3) { core::weaken($w[$j]); }
+        my $keep = $w[1]; $a[0] = "n" . $i; $h{"k" . $i} = "m" . $i; $a[2] = { "x" => $i };
+        $n++ if defined($w[0]) && ${$w[0]} eq "n" . $i && ${$w[3]} eq "m" . $i && ${$w[2]}->{"x"} == $i;
+        if ($i % 3 == 0) { @a = ("z"); } elsif ($i % 3 == 1) { shift(@a); shift(@a); } else { delete($h{"k" . $i}); }
+        $n++ if defined($w[1]) && defined($keep);
+        my $o = { "v" => "x" . $i }; $o->{"me"} = \$o->{"v"}; core::weaken($o->{"me"}); $o->{"v"} = "y" . $i;
+        my $l = [1, "q" . $i]; my $c = \$l->[1]; core::weaken($c); my $c2 = clone($l); $l = undef; $n++ if !defined($c);
+    }
+    return $n;
+}
+func main() int { elements(); captured(); say(stores()); return 0; }

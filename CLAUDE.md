@@ -4380,8 +4380,8 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     (VM; a list of live element references): a reference to a removed
     element takes its value and stops following, the ones behind it get
     their new index. Deleting a hash key does the same
-    (`elem_ref_key_gone`). A weakened element reference follows too. In the
-    VM, weakening one is a no-op (the element lives in its container).
+    (`elem_ref_key_gone`). A weakened element reference follows too. (Weakening
+    one: 2026-12-31, below.)
     Checked through `$$r`: `=`, `.=`, `x=`, `||=`, `+= *= --`, `s///`,
     `tr///`, `chomp`, lvalue `substr`: none changes a variable that shares
     the element's value.
@@ -4750,10 +4750,11 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     - the value of an assignment or `++$x` used as an operand is the value
       assigned, not the variable: `($x = 5) + ($x = 7)` is 12 (Perl 14);
       a `?:` yields a value, not its branch's variable;
-    - an element a later operand removes or moves is read at its position
-      when the operator runs: `$a[0] . f()` with `f` shifting `@a` reads
-      the element that moved up (Perl reads freed memory; for `unshift` it
-      reads the old element);
+    - an element that a FUNCTION called by a later operand removes or moves is
+      read at its position when the operator runs: `$a[0] . f()` with `f`
+      shifting `@a` reads the element that moved up (Perl: the element
+      itself). Written in the operand (`($a[0], shift(@a))`) it is right since
+      2026-12-31, below;
     - `$r->[0] . f()` with `f` replacing `$r` reads the new array's
       element (Perl: the old array's, if something keeps it alive);
     - a compound assignment whose right side does `unshift` is dropped
@@ -6006,8 +6007,6 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - `\$h{k}` / `\$a[i]` refer to the element in programs that use `tie` too (they
     were copies there, on both backends); of a tied container it is a reference
     to what FETCH gives. Test `elem_ref_in_a_tie_program`.
-    Known: a WEAKENED element reference goes undef compiled when the element is
-    assigned (Perl, the VM: it follows).
   - VM: an uncaught exception object is printed through its `""` overload
     (`vm_uncaught_text`). Test `uncaught_object_text`. `File::Temp::tmpnam`.
   - `Digest::SHA` has SHA-224 / 384 / 512, the `_base64` forms and Perl's objects
@@ -6364,6 +6363,37 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     -8% CPU with the runtime alone. Test `t/pgo_test/run.sh`.
   - Tests: `string_sizes_reuse`, `closure_records`, `json_strings_from_input`, leak test
     `test_reused_blocks`.
+
+- **An element beside an operand that removes it (2026-12-31)**: in
+  `($a[0], shift(@a))`, `f($h{k}, delete($h{k}))`, `$a[1] . splice(@a, 0, 1)` the
+  first operand is the element, wherever it goes (Perl); both backends read the
+  position afterwards. Such an operand is read where it is written: `ord_moves` /
+  `ord_read_early` (CodeGen.strada), `vm_lr_moves` / `vm_lr_early_bits`
+  (vm_compiler.c): one rule written twice, change both. An assignment to the same
+  container in that operand keeps the late read. Not seen: removal inside a called
+  function. Kept: a `splice`'s new elements are read where they are written. Tests
+  `operand_element_moves`, `t/perl_cases_test/set_moved.txt`.
+- **Weakened element references (2026-12-31)**: `weaken($r = \$a[0])` follows the
+  element and does not keep the container (`$o->{me} = \$o->{n}` weakened leaked
+  the object). Compiled: the entry in `elem_ref_tab` has `weak`, does not own
+  `cont`, and the reference is in the weak lists of the value AND the container
+  (`elem_ref_target_dies` tells the two deaths apart; release an entry only with
+  `elem_ref_drop`; lock order: weak registry, then `elem_ref_mu`). VM: `weak_held`:
+  the collector keeps the reference as long as the container; an object only its
+  own weak element reference pointed at is destroyed by the collector, not at its
+  last reference. A copy of a weak reference to a captured variable is strong
+  (compiled), and such a reference is no longer read after it was freed at exit.
+  That code is reached through pointers `elem_ref_add` sets (linked into every
+  program it cost bench_startup 2%). Tests `weak_element_reference`,
+  `weak_reference_to_captured`, leak test `test_weak_element_refs`.
+- `core::fileno` of a socket is its descriptor (it was -1). Test
+  `fileno_of_socket`.
+- **Threaded server under load (2026-12-31)**: 8 worker threads and 12 clients
+  (JSON, regexes, objects, closures, exceptions, SQLite, cache, templates), every
+  answer compared with the one computed alone: no wrong answer, compiled and VM;
+  AddressSanitizer and ThreadSanitizer clean, memory steady compiled. Known: in
+  the VM the garbage of a thread is collected only when the thread ends, so a
+  server of long-lived threads grows (1 GB after 13,000 requests).
 
 ### Stack Traces and Introspection
 

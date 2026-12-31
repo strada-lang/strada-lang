@@ -1948,7 +1948,10 @@ static int vm_lr_late_form(StradaValue *n);
  * (`$a[f()] = $n + 1`) and VALUE is computed. A plain variable or element is
  * read when the store runs, after f, and so are the variables of a `.` chain
  * (asg_value_late in CodeGen.strada: change both). */
-static int vm_asg_value_late(StradaValue *value, int depth) {
+static int vm_lr_moves(StradaValue *n, StradaValue *elem, const char *root, int depth);
+static int vm_lr_early_bits(int r);
+static StradaValue *vm_lr_elem_root(StradaValue *e);
+static int vm_asg_value_late(StradaValue *value, int depth, StradaValue *sub) {
     StradaValue *v = ast_deref(value);
     if (!v || STRADA_IS_TAGGED_INT(v) || v->type != STRADA_HASH || depth > 60) return 0;
     int t = (int)ast_int(v, "type");
@@ -1959,12 +1962,14 @@ static int vm_asg_value_late(StradaValue *value, int depth) {
         if (lf && !STRADA_IS_TAGGED_INT(lf) && lf->type == STRADA_HASH && (int)ast_int(lf, "type") == NI_STR_LITERAL && !ast_str(lf, "value")[0]) return 0;
     }
     if (t == NI_BINARY_OP && strcmp(ast_str(v, "op"), ".") == 0)
-        return vm_asg_value_late(ast_get(v, "left"), depth + 1) && vm_asg_value_late(ast_get(v, "right"), depth + 1);
+        return vm_asg_value_late(ast_get(v, "left"), depth + 1, sub) && vm_asg_value_late(ast_get(v, "right"), depth + 1, sub);
+    StradaValue *er = vm_lr_elem_root(v);
+    if (er && vm_lr_early_bits(vm_lr_moves(sub, v, ast_str(er, "name"), 0))) return 0;
     return vm_lr_late_form(v) != 0;
 }
 static int vm_rhs_before_target(StradaValue *cont, StradaValue *sub, StradaValue *value) {
     if (vm_node_has_effect(value, 0) || vm_chain_after_rhs(cont, value)) return 1;
-    if (vm_asg_value_late(value, 0)) return 0;
+    if (vm_asg_value_late(value, 0, sub)) return 0;
     return vm_node_has_effect(sub, 0) || vm_node_has_effect(cont, 0);
 }
 static int vm_node_writes_var(StradaValue *n, const char *name, int depth) {
@@ -5533,6 +5538,76 @@ static StradaValue *vm_lr_root(StradaValue *n) {
     return NULL;
 }
 
+/* What the operands behind an element operand do to containers: 1 one removes
+ * from or shifts the element's container, 2 another one, 4 assigns something in
+ * the element's container, 8 runs code that may assign anything. (ord_moves in
+ * CodeGen.strada: change both.) */
+static int vm_lr_moves(StradaValue *n, StradaValue *elem, const char *root, int depth) {
+    n = ast_deref(n);
+    if (!n || STRADA_IS_TAGGED_INT(n) || depth > 200) return 0;
+    int r = 0;
+    if (n->type == STRADA_ARRAY) {
+        StradaArray *av = n->value.av;
+        for (size_t i = 0; av && i < av->size; i++) r |= vm_lr_moves(av->elements[av->head + i], elem, root, depth + 1);
+        return r;
+    }
+    if (n->type != STRADA_HASH) return 0;
+    int t = strada_hash_get(n->value.hv, "type") ? (int)ast_int(n, "type") : 0;
+    if (t == NI_ANON_FUNC) return 0;
+    StradaValue *tg = NULL;
+    int removes = 0;
+    if (t == NI_CALL) {
+        const char *nm = ast_str(n, "name");
+        int del = strcmp(nm, "delete") == 0;
+        if (del || strcmp(nm, "shift") == 0 || strcmp(nm, "pop") == 0 || strcmp(nm, "splice") == 0 || strcmp(nm, "unshift") == 0) {
+            removes = 1;
+            tg = ast_deref(ast_arr_get(ast_get(n, "args"), 0));
+            if (del && tg && !STRADA_IS_TAGGED_INT(tg) && tg->type == STRADA_HASH) {
+                /* another key of the same hash, both written out: not this one */
+                StradaValue *k1 = ast_deref(ast_get(tg, "key")), *k2 = ast_deref(ast_get(elem, "key"));
+                StradaValue *c1 = ast_deref(ast_get(tg, "hash")), *c2 = ast_deref(ast_get(elem, "hash"));
+                if (!c1) c1 = ast_deref(ast_get(tg, "ref"));
+                if (!c2) c2 = ast_deref(ast_get(elem, "ref"));
+                int plain = c1 && c2 && !STRADA_IS_TAGGED_INT(c1) && !STRADA_IS_TAGGED_INT(c2) && c1->type == STRADA_HASH && c2->type == STRADA_HASH
+                    && (int)ast_int(c1, "type") == NI_VARIABLE && (int)ast_int(c2, "type") == NI_VARIABLE;
+                if (plain && k1 && k2 && !STRADA_IS_TAGGED_INT(k1) && !STRADA_IS_TAGGED_INT(k2) && k1->type == STRADA_HASH && k2->type == STRADA_HASH
+                    && (int)ast_int(k1, "type") == NI_STR_LITERAL && (int)ast_int(k2, "type") == NI_STR_LITERAL
+                    && strcmp(ast_str(k1, "value"), ast_str(k2, "value")) != 0) { removes = 0; tg = NULL; }
+            }
+        } else if (ast_int(n, "bi_bare") != 1 && strncmp(nm, "sys::", 5) != 0 && strncmp(nm, "math::", 6) != 0) r |= 8;
+    } else if (t == NI_METHOD_CALL || t == NI_DYN_METHOD_CALL || t == NI_SUPER_CALL || t == NI_CLOSURE_CALL) r |= 8;
+    else if (t == NI_ASSIGN || t == NI_REGEX_SUBST || t == NI_TR) { tg = ast_get(n, "target"); r |= 8; }
+    else if (t == NI_INCREMENT) { tg = ast_get(n, "operand"); r |= 8; }
+    tg = ast_deref(tg);
+    if (removes && !tg) r |= 2;
+    if (tg && !STRADA_IS_TAGGED_INT(tg) && tg->type == STRADA_HASH) {
+        if ((int)ast_int(tg, "type") == NI_DEREF_SCALAR && ast_get(tg, "ref")) tg = ast_get(tg, "ref");
+        StradaValue *tr = vm_lr_root(tg);
+        int same = tr && strcmp(ast_str(tr, "name"), root) == 0;
+        if (removes) r |= same ? 1 : 2;
+        else if (same) r |= 4;
+    }
+    StradaHash *hv = n->value.hv;
+    for (uint32_t i = 0; hv && i < hv->next_slot; i++) {
+        StradaValue *c = hv->entries[i].value;
+        if (!hv->entries[i].key || !c || STRADA_IS_TAGGED_INT(c)) continue;
+        if (c->type == STRADA_REF || c->type == STRADA_HASH || c->type == STRADA_ARRAY) r |= vm_lr_moves(c, elem, root, depth + 1);
+    }
+    return r;
+}
+/* 1 when the element operand must be read where it is written, because what
+ * follows takes elements out of its container: `($a[0], shift(@a))`. */
+static int vm_lr_early_bits(int r) {
+    if (r & 4) return 0;
+    return (r & 1) || ((r & 2) && !(r & 8));
+}
+static StradaValue *vm_lr_elem_root(StradaValue *e) {
+    if (!e || STRADA_IS_TAGGED_INT(e) || e->type != STRADA_HASH) return NULL;
+    int t = (int)ast_int(e, "type");
+    if (t != NI_SUBSCRIPT && t != NI_HASH_ACCESS && t != NI_DEREF_ARRAY && t != NI_DEREF_HASH) return NULL;
+    return vm_lr_root(e);
+}
+
 /* 1 a scalar variable, 2 an element of a variable, 0 anything else */
 static int vm_lr_late_form(StradaValue *n) {
     n = ast_deref(n);
@@ -5870,7 +5945,15 @@ static VMLrState *vm_lr_begin(CompCtx *ctx, StradaValue *node) {
         int lf = vm_lr_late_form(o);
         late[i] = 0;
         if (lf == 1) late[i] = vm_lr_var_at_risk(ctx, o, ops, n, i + 1) ? 1 : 2;   /* 2: stays as it is */
-        else if (lf == 2) late[i] = 1;
+        else if (lf == 2) {
+            late[i] = 1;
+            StradaValue *er = vm_lr_elem_root(o);
+            if (er) {
+                int r = 0;
+                for (int j = i + 1; j <= last; j++) r |= vm_lr_moves(vm_lr_get(&ops[j]), o, ast_str(er, "name"), 0);
+                if (vm_lr_early_bits(r)) { late[i] = 0; any = 1; }
+            }
+        }
         if (late[i] == 1) any = 1;
     }
     if (!any) return NULL;

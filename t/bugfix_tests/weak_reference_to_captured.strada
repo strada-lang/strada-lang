@@ -1,0 +1,16 @@
+# EXPECT: 10 5 7 gone gone
+# A weakened reference to a variable that a closure shares: a copy of it is a
+# strong reference (compiled code copied the weak one), and when the variable
+# goes, the reference goes (compiled code read freed memory at program exit;
+# valgrind: t/leak_tests/test_weak_element_refs). Checked against Perl 5.38.
+func main() int {
+    my @o = (); my $s;
+    { my $x = 5; my $f = func () { return $x; }; my $r = \$x; core::weaken($r); $s = $r; push(@o, core::isweak($r) . core::isweak($s)); }
+    push(@o, defined($s) ? $$s : "gone");
+    my %h; { my $y = 6; my $g = func () { $y++; return $y; }; $h{"r"} = \$y; core::weaken($h{"r"}); $g->(); push(@o, ${$h{"r"}}); }
+    push(@o, defined($h{"r"}) ? "alive" : "gone");
+    my $w; { my $z = 1; my $k = func () { return $z; }; my $q = \$z; $w = $q; core::weaken($w); $q = undef; }
+    push(@o, defined($w) ? "alive" : "gone");
+    say(join(" ", @o));
+    return 0;
+}

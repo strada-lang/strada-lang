@@ -2518,6 +2518,7 @@ static void vm_gc_mark_all(VM *vm) {
         pthread_mutex_unlock(&w->gc_mutex);
     }
 
+drain:
     while (wlen > 0) {
         VMObjHeader *obj = work[--wlen];
         switch (obj->obj_type) {
@@ -2578,6 +2579,15 @@ static void vm_gc_mark_all(VM *vm) {
         default:
             break;
         }
+    }
+    /* what a weakened element reference looks at lives as long as the
+     * container the element is in */
+    if (g_elem_srefs) {
+        for (VMScalarRef *sr = g_elem_srefs; sr; sr = (VMScalarRef *)sr->er_next) {
+            if (!sr->weak_held || sr->hdr.gc_marked || sr->hdr.gc_immortal || !VM_IS_PTR(sr->elem_cont)) continue;
+            if (((VMObjHeader *)VM_TO_PTR(sr->elem_cont))->gc_marked) vm_gc_mark_val(VM_MAKE_PTR(sr), &work, &wlen, &wcap);
+        }
+        if (wlen > 0) goto drain;
     }
     free(work);
 
@@ -3276,7 +3286,7 @@ static void vm_dz_audit(VM *vm) {
             if (sr->elem_mode) vm_dz_aud_add(sr->elem_cont, 1);
             break;
         }
-        case VM_OBJ_TIED_SCALAR: vm_dz_aud_add(((VMTiedScalar*)o)->tied_obj, 1); vm_dz_aud_add(((VMTiedScalar*)o)->last, 1); break;
+        case VM_OBJ_TIED_SCALAR: vm_dz_aud_add(((VMTiedScalar*)o)->tied_obj, 1); vm_dz_aud_add(((VMTiedScalar*)o)->last, 0); break;
         case VM_OBJ_FILEHANDLE: vm_dz_aud_add(((VMFileHandle*)o)->mem_sref, 1); break;
         default: break;
         }
@@ -13080,6 +13090,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (__builtin_expect(g_vm_dz, 0)) vm_dz_track_new(&esr->hdr);
             esr->global_name = NULL;
             esr->elem_mode = mode;
+            esr->weak_held = 0;
             esr->elem_idx = eidx;
             esr->elem_cont = mode ? ec : VM_UNDEF_VAL;
             vm_dz_pin(esr->elem_cont);
@@ -28092,10 +28103,9 @@ L_resume_frame_ready:;
         int did_weaken = 0;
         if (sp_slot && VM_IS_PTR(*sp_slot)) {
             enum VMObjType wt = VM_PTR_TYPE(*sp_slot);
-            /* a reference to an element: the element lives in its container,
-             * so there is nothing here to hold weakly (collecting the
-             * reference object itself made $$r undef) */
-            if (wt == VM_OBJ_SREF && VM_AS_SREF(*sp_slot)->elem_mode != 0) wt = VM_OBJ_STR;
+            /* a reference to an element lives as long as the container
+             * (vm_gc_mark: weak_held) */
+            if (wt == VM_OBJ_SREF && VM_AS_SREF(*sp_slot)->elem_mode != 0) VM_AS_SREF(*sp_slot)->weak_held = 1;
             if (wt == VM_OBJ_HASH || wt == VM_OBJ_ARRAY || wt == VM_OBJ_CLOSURE ||
                 wt == VM_OBJ_SREF || wt == VM_OBJ_NATIVE_SV) {
                 VMWeakRef *wr = vm_weakref_alloc();
