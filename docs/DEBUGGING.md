@@ -595,3 +595,17 @@ core::full_profile_stop();
 ```
 
 This is useful for profiling specific sections of long-running programs (e.g., servers) without the overhead of profiling startup and shutdown code.
+
+## Valgrind
+
+```bash
+strada -g --no-pool --no-regex-jit -o myprogram myprogram.strada
+valgrind --leak-check=full ./myprogram
+```
+
+- `--no-pool` makes valgrind report each block at the call that allocated it.
+- `--no-regex-jit` matches regular expressions without machine code. That code
+  looks at 16 aligned bytes at a time, which can include a few bytes behind the
+  end of a text. It does not use them, but valgrind reports "Conditional jump
+  depends on uninitialised value(s)" in `ffcs` or in code without a name. To
+  keep the machine code, use `--suppressions=t/leak_tests/pcre2_jit.supp`.

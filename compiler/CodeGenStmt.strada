@@ -928,6 +928,8 @@ func return_norm_call(scalar $cg, scalar $ret_stmt, str $rv) str {
     if ($rn_form == 5 || ($rn_form == 4 && cg_ucall_kind($cg, $rn_val) == 0)) {
         # a builtin (a branch of ?: that is a user call was read as one value)
         if (expr_is_int_typed($cg, $rn_val) == 1 || expr_is_num_typed($cg, $rn_val) == 1) { return ""; }
+        # core::global_get() of an array, shift(): one stored value
+        if (ast_is_item_builtin($rn_val) == 1) { return "strada_ret_scalar(" . $rv . ")"; }
         return "strada_ret_builtin(" . $rv . ")";
     }
     if ($rn_form == 4 || $rn_form == 7) { return ""; }
@@ -4397,8 +4399,8 @@ func gen_statement_switch(scalar $cg, scalar $stmt) void {
             gen_str_literal_c($cg, $case_expr->{"value"});
             emit($cg, ", (size_t)" . bytes($case_expr->{"value"}) . ", (int64_t)" . c_int64_lit("" . $case_expr->{"char_code"}) . ")");
         } elsif ($case_expr->{"type"} == NODE_STR_LITERAL() && str_has_nul($case_expr->{"value"}) == 0) {
-            emit($cg, "strada_str_eq_lit(" . $switch_var . ", ");
-            gen_str_literal_c($cg, $case_expr->{"value"});
+            emit($cg, "strada_str_eq_litn(" . $switch_var . ", ");
+            gen_lit_cmp_arg($cg, $case_expr->{"value"}, "eq");
             emit($cg, ")");
         } elsif ($cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $case_expr) == 1) {
             emit($cg, "({ StradaValue *__case_sv = ");
@@ -5055,6 +5057,7 @@ func gen_function(scalar $cg, scalar $fn) void {
         # --debug-bless, --exit-task-wait-ms): never read from the environment.
         if ($cg->{"rt_no_pool"} == 1) { emit($cg, "    strada_set_no_pool(1);\n"); }
         if ($cg->{"rt_no_gc"} == 1) { emit($cg, "    strada_gc_set_enabled(0);\n"); }
+        if ($cg->{"rt_no_regex_jit"} == 1) { emit($cg, "    strada_set_no_regex_jit(1);\n"); }
         if ($cg->{"rt_debug_bless"} == 1) { emit($cg, "    strada_set_debug_bless(1);\n"); }
         if ($cg->{"rt_exit_wait_ms"} >= 0) { emit($cg, "    strada_set_exit_task_wait_ms(" . $cg->{"rt_exit_wait_ms"} . "L);\n"); }
 
@@ -7114,6 +7117,7 @@ func gen_program(scalar $cg, scalar $program) void {
     $cg->{"gil_interval_us"} = $program->{"gil_interval_us"} + 0;
     $cg->{"rt_no_gc"} = $program->{"rt_no_gc"} + 0;
     $cg->{"rt_no_pool"} = $program->{"rt_no_pool"} + 0;
+    $cg->{"rt_no_regex_jit"} = $program->{"rt_no_regex_jit"} + 0;
     $cg->{"rt_debug_bless"} = $program->{"rt_debug_bless"} + 0;
     $cg->{"rt_exit_wait_ms"} = -1;
     if (defined($program->{"rt_exit_wait_ms"})) { $cg->{"rt_exit_wait_ms"} = $program->{"rt_exit_wait_ms"} + 0; }

@@ -1,0 +1,22 @@
+# EXPECT: 6 7 8 9 10 11 12 | 1 2 3 4 | 5 | 9 8 | 15 | 21
+# Variables, parameters and loop variables may be named like a macro or a
+# type of the C headers. These did not compile ("'FILE' redeclared ...",
+# "expected identifier before numeric constant").
+my $FILE = 5; my $SIGINT = 6; my $size_t = 7; my $unix = 8; my $st_mtime = 9;
+my $ECHO = 10; my $M_PIl = 11;
+my @FILE_LIST = (1, 2); my @EOF = (3, 4); my %PIPE_BUF = ("x" => 5);
+
+func bump() void { $FILE++; $SIGINT++; $size_t++; $unix++; $st_mtime++; $ECHO++; $M_PIl++; }
+func pars($SIGINT, $h_addr) { my $cb = func () { return $SIGINT . " " . $h_addr; }; return $cb->(); }
+
+func main() int {
+    bump();
+    my str $o = join(" ", $FILE, $SIGINT, $size_t, $unix, $st_mtime, $ECHO, $M_PIl) . " | " . join(" ", @FILE_LIST, @EOF) . " | " . $PIPE_BUF{"x"};
+    $o .= " | " . pars(9, 8);
+    my int $CLOCAL = 0;
+    foreach my $NULL_X (1 .. 5) { $CLOCAL += $NULL_X; }
+    my $PAGE_SIZE = 0;
+    foreach my $INT_MAX (6, 15) { $PAGE_SIZE += $INT_MAX; }
+    say($o . " | " . $CLOCAL . " | ${PAGE_SIZE}");
+    return 0;
+}

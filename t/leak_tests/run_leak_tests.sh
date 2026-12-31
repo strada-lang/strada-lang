@@ -86,6 +86,7 @@ TESTS=(
     "test_function_captures"
     "test_containers_as_lists"
     "test_regex_step_limit"
+    "test_regex_machine_code"
     "test_digest_md5"
     "test_crypt"
     "test_random"
@@ -453,7 +454,7 @@ run_one_leak() {
     fi
 
     local VALGRIND_OUT VALGRIND_EXIT DEFINITELY_LOST INDIRECTLY_LOST
-    VALGRIND_OUT=$(valgrind --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99 "t/leak_tests/${test}" 2>&1)
+    VALGRIND_OUT=$(valgrind --suppressions=t/leak_tests/pcre2_jit.supp --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99 "t/leak_tests/${test}" 2>&1)
     VALGRIND_EXIT=$?
     # (a test that forks has a summary for each process: added up)
     DEFINITELY_LOST=$(echo "$VALGRIND_OUT" | grep "definitely lost:" | awk '{gsub(",", "", $4); n += $4; seen = 1} END {if (seen) print n}')

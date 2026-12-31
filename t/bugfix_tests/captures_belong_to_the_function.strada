@@ -1,4 +1,4 @@
-# EXPECT: bob|ubob|name/name=bob|nameZ|fnamename|21bob|got boombob|12345bob|k=name|<a><b>bob|3name=bob|5bob|xbob|a1,b2,c3,bob|z1az2bbob|bob|bobbob|100000|88bob|22bob|4bob|7bob|55bob|w9w8bob
+# EXPECT: bob|ubob|name/name=bob|nameZ|fnamename|21bob|got boombob|12345bob|k=name|<a><b>bob|3name=bob|5bob|xbob|a1,b2,c3,bob|z1az2bbob|bob|bobbob|100000|88bob|22bob|4bob|7bob|55bob|w8w9bob
 # A function's matches are its own: when it returns (or throws) the caller has
 # the captures it had before the call, as in Perl. $1 was that of the last
 # match anywhere. (Perl prints 11111 where this says 12345: there a function
@@ -50,7 +50,7 @@ func tasks() str {
         });
     }
     $l->run();
-    return join("", reverse(@o));
+    return join("", sort(@o));
 }
 func main() int {
     "name=bob" =~ /(?<k>\w+)=(\w+)/;

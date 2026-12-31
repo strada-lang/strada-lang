@@ -6293,6 +6293,42 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `P5::eval_class` makes a class from a text that holds only parents, constants and
   accessors; `P5::tzname`; `P5::URI` gives URI objects Perl's `""` and `==`.
 
+- **Regexes run as machine code, `eq` against a literal is inline (2026-12-31, the
+  user's request)**. bench_regex -34% instructions compiled (0.92 s to 0.52 s), -26% in
+  the VM; a loop of `$x eq "text"` -58% at `-O2`.
+  - The bundled PCRE2 is built with its JIT (`JIT=0` in vendor/pcre2/Makefile leaves it
+    out; about 200 KB per program that uses regexes). Both pattern caches count uses
+    (`strada_rx_used`): the 16th makes the machine code, and so does the first
+    match on a text of 8 KB or more. Compiling costs 2-8 us, so a pattern used once
+    does not get it. Off on Apple processors, where nobody ran it
+    (`-DSTRADA_RX_JIT_TRY_APPLE`).
+  - Match only through `strada_rx_match` (runtime `rx_substitute` for
+    substitutions), never `pcre2_match`: a match that needs more than the 32 KB of
+    stack such code has gets a stack of its own there (up to 16 MB per thread), then
+    the interpreter. A new pattern cache must call `strada_rx_used`.
+  - The step limit counts fewer steps in machine code, so a pattern near the limit can
+    succeed after its 16th use where it gave up before.
+  - `eq` / `ne` / `switch` cases with a literal: `strada_str_eq_litn(V, "text", LEN)`
+    (header inline) decides plain strings, the rest calls `strada_str_eq_lit`.
+  - `strada --no-regex-jit` (stradac, strada-interp too): matching without machine code
+    (`strada_set_no_regex_jit`; a build option like `--no-gc`).
+  - Valgrind reports "uninitialised" reads in `ffcs*` or in code without a name: PCRE2's
+    search reads 16 aligned bytes at a time. `t/leak_tests/pcre2_jit.supp`, or build
+    with `--no-regex-jit`.
+  - Tests: `regex_machine_code`, leak test `test_regex_machine_code`,
+    `t/runtime_options_test/run.sh`.
+- **Found running converted modules compiled (2026-12-31)**. Tests in `t/bugfix_tests/`.
+  - `return core::global_get(K)` of an array that `map` or `sort` filled was a list
+    compiled (`ast_is_item_builtin` in `return_norm_call`). Test
+    `return_global_get_of_map_result`.
+  - `@h{KEYS} = LIST` / `@a[...] = LIST` where a list is wanted is the elements
+    (it was their count, both backends): `ast_slice_assign_list`. Test
+    `slice_assign_as_list`.
+  - A variable, parameter or loop variable named like a macro or type of the C headers
+    (`$SIGINT`, `$FILE`, `$unix`, `$st_mtime`: about 2,000 names) did not compile. Names in
+    capitals, names in `_t` and a few more get another C name (`c_name_like_macro`),
+    except in a function with a `__C__` block. Test `variable_named_like_c_macro`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

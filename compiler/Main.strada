@@ -484,6 +484,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
         $ast->{"rt_no_gc"} = $gil_cfg->{"no_gc"} + 0;
         $ast->{"archive_unit"} = $gil_cfg->{"archive_unit"} + 0;
         $ast->{"rt_no_pool"} = $gil_cfg->{"no_pool"} + 0;
+        $ast->{"rt_no_regex_jit"} = $gil_cfg->{"no_regex_jit"} + 0;
         $ast->{"rt_debug_bless"} = $gil_cfg->{"debug_bless"} + 0;
         $ast->{"rt_exit_wait_ms"} = $gil_cfg->{"exit_wait_ms"} + 0;
         $t1 = core::hires_time();
@@ -616,6 +617,7 @@ func print_usage() void {
     say("  --no-gc           The program starts with the cycle collector off");
     say("                    (core::gc_enable() turns it on)");
     say("  --exit-task-wait-ms N  How long exit waits for running pool tasks (default 1000)");
+    say("  --no-regex-jit    Match regular expressions without compiling them to machine code");
     say("  --no-pool         Debug: no free-list pools (exact valgrind/ASan allocation sites)");
     say("  --debug-bless     Debug: trace bless and method dispatch to stderr");
     say("  -v, --verbose   Show compilation progress");
@@ -648,6 +650,7 @@ func main() int {
     $gil_cfg{"hold"} = 0;
     $gil_cfg{"no_gc"} = 0;
     $gil_cfg{"no_pool"} = 0;
+    $gil_cfg{"no_regex_jit"} = 0;
     $gil_cfg{"debug_bless"} = 0;
     $gil_cfg{"exit_wait_ms"} = -1;
     my int $verbose = 0;
@@ -722,6 +725,8 @@ func main() int {
             $gil_cfg{"archive_unit"} = 1;
         } elsif ($arg eq "--no-gc") {
             $gil_cfg{"no_gc"} = 1;
+        } elsif ($arg eq "--no-regex-jit") {
+            $gil_cfg{"no_regex_jit"} = 1;
         } elsif ($arg eq "--no-pool") {
             $gil_cfg{"no_pool"} = 1;
         } elsif ($arg eq "--debug-bless") {

@@ -388,6 +388,7 @@ note — codegen in `CodeGenBuiltins.strada` is authoritative, not the
 - `tr_decode_and_expand_set_ex`: escape-aware tr list parser used by both the byte and the UTF-8 tr paths.
 - `strada_chomp_sv` / `strada_chop_sv`: binary-safe, flag-preserving; `gen_chomp_chop` emits them.
 - `strada_case_full(cp, upper, title, out)`: multi-character case mappings (ß, İ) for uc/lc/ucfirst.
+- PCRE2's JIT ("PCRE2's JIT" in strada_runtime.c): `strada_rx_used(re, &uses)` at every cache hit (runtime cache, regex-object slots, VM cache) makes the machine code at use `STRADA_RX_JIT_USES`; `strada_rx_match` / `rx_substitute` wrap the PCRE2 calls, make it at once for a long text, and handle `PCRE2_ERROR_JIT_STACKLIMIT` (a per-thread stack, then `PCRE2_NO_JIT`). `pcre2_match` picks the machine code by itself; options it does not know (`PCRE2_ANCHORED`) run in the interpreter.
 - Vendored PCRE2 patch: `vendor/pcre2/src/pcre2_substitute.c` `\u`/`\l` keep the active `\L`/`\U` mode (Perl). The Makefile rebuilds `libpcre2-8.a` when vendored sources change.
 
 ### Regex objects (`qr//`, 2026-12-23)

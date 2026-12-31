@@ -3127,6 +3127,7 @@ thread::mutex_destroy($mutex);
   thread.
 - **Other build-time settings.** The same rule holds for every runtime
   switch: `--no-gc` (start with the cycle collector off),
+  `--no-regex-jit` (regular expressions without machine code),
   `--exit-task-wait-ms N` (how long exit waits for running pool tasks,
   default 1000), and the debugging aids `--no-pool`, `--debug-bless` and
   `--check-cleanup=warn`. None of them can be set from the environment of a

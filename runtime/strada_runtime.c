@@ -171,6 +171,8 @@ extern int strada_threading_active;
  * initialisers) are simply left in their pools. */
 static void ss_init_singletons(void);
 static int strada_no_pool = 0;
+static int rx_no_jit = 0;
+void strada_set_no_regex_jit(int on) { rx_no_jit = on ? 1 : 0; }
 void strada_set_no_pool(int on) { strada_no_pool = on ? 1 : 0; }
 __attribute__((constructor)) static void strada_no_pool_init(void) {
     ss_init_singletons();
@@ -16320,6 +16322,7 @@ typedef struct {
     uint32_t options;
     pcre2_code *compiled;
     uint64_t last_used;
+    uint32_t uses;            /* lookups so far: strada_rx_used */
 } RegexCacheEntry;
 
 /* THREAD-LOCAL: a shared cache raced on eviction (one thread frees a
@@ -16327,6 +16330,76 @@ typedef struct {
  * cost at most REGEX_CACHE_SIZE compiles per thread; worker threads'
  * caches are reclaimed by the OS at thread exit (the atexit sweep only
  * walks the main thread's). */
+/* ===== PCRE2's JIT =====
+ * Machine code for a pattern matches 3 to 7 times faster and costs a few
+ * microseconds to make, so a cached pattern gets it when it is used for the
+ * STRADA_RX_JIT_USES'th time, or at once for one operation over a long text.
+ * pcre2_match uses the code by itself. When it cannot be made (a PCRE2 built
+ * without it, no executable memory) the interpreter goes on matching.
+ * Not on Apple processors, where nobody has run it: -DSTRADA_RX_JIT_TRY_APPLE. */
+#if defined(__APPLE__) && defined(__aarch64__) && !defined(STRADA_RX_JIT_TRY_APPLE)
+#define STRADA_RX_JIT 0
+#else
+#define STRADA_RX_JIT 1
+#endif
+#define STRADA_RX_LONG_TEXT 8192
+
+void strada_rx_jit_make(pcre2_code *re) {
+#if STRADA_RX_JIT
+    if (!rx_no_jit) (void)pcre2_jit_compile(re, PCRE2_JIT_COMPLETE);
+#else
+    (void)re;
+#endif
+}
+
+/* A pattern set on a long text (its first match, from offset 0) */
+static __attribute__((noinline)) void rx_jit_for_text(pcre2_code *re) {
+    size_t have = 0;
+    if (rx_no_jit || pcre2_pattern_info(re, PCRE2_INFO_JITSIZE, &have) != 0 || have) return;
+    strada_rx_jit_make(re);
+}
+
+/* The machine code has 32 KB of the C stack for backtracking. The first match
+ * of a thread that needs more gets it a stack of its own (paged in as it is
+ * used); one that needs more than that is done by the interpreter. */
+static STRADA_TLS pcre2_match_context *rx_mctx = NULL;
+static STRADA_TLS pcre2_jit_stack *rx_jstack = NULL;
+static __attribute__((noinline, cold)) int rx_more_stack(void) {
+    if (rx_mctx) return 0;
+    rx_jstack = pcre2_jit_stack_create(64 * 1024, 16 * 1024 * 1024, NULL);
+    if (!rx_jstack) return 0;
+    rx_mctx = pcre2_match_context_create(NULL);
+    if (!rx_mctx) { pcre2_jit_stack_free(rx_jstack); rx_jstack = NULL; return 0; }
+    pcre2_jit_stack_assign(rx_mctx, NULL, rx_jstack);
+    return 1;
+}
+static void rx_stack_cleanup(void) {
+    if (rx_mctx) { pcre2_match_context_free(rx_mctx); rx_mctx = NULL; }
+    if (rx_jstack) { pcre2_jit_stack_free(rx_jstack); rx_jstack = NULL; }
+}
+
+/* pcre2_match for both backends */
+int strada_rx_match(pcre2_code *re, const unsigned char *str, size_t len, size_t off, uint32_t opts, pcre2_match_data *md) {
+    if (__builtin_expect(len >= STRADA_RX_LONG_TEXT, 0) && off == 0) rx_jit_for_text(re);
+    int rc = pcre2_match(re, str, len, off, opts, md, rx_mctx);
+    if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0)) {
+        if (rx_more_stack()) rc = pcre2_match(re, str, len, off, opts, md, rx_mctx);
+        if (rc == PCRE2_ERROR_JIT_STACKLIMIT) rc = pcre2_match(re, str, len, off, opts | PCRE2_NO_JIT, md, rx_mctx);
+    }
+    return rc;
+}
+static int rx_substitute(pcre2_code *re, PCRE2_SPTR str, PCRE2_SIZE len, PCRE2_SIZE off, uint32_t opts, pcre2_match_data *md,
+                         PCRE2_SPTR rep, PCRE2_SIZE rlen, PCRE2_UCHAR *out, PCRE2_SIZE *outlen) {
+    if (__builtin_expect(len >= STRADA_RX_LONG_TEXT, 0) && off == 0) rx_jit_for_text(re);
+    PCRE2_SIZE cap = *outlen;
+    int rc = pcre2_substitute(re, str, len, off, opts, md, rx_mctx, rep, rlen, out, outlen);
+    if (__builtin_expect(rc == PCRE2_ERROR_JIT_STACKLIMIT, 0)) {
+        if (rx_more_stack()) { *outlen = cap; rc = pcre2_substitute(re, str, len, off, opts, md, rx_mctx, rep, rlen, out, outlen); }
+        if (rc == PCRE2_ERROR_JIT_STACKLIMIT) { *outlen = cap; rc = pcre2_substitute(re, str, len, off, opts | PCRE2_NO_JIT, md, rx_mctx, rep, rlen, out, outlen); }
+    }
+    return rc;
+}
+
 static STRADA_TLS RegexCacheEntry regex_cache[REGEX_CACHE_SIZE];
 static STRADA_TLS int regex_cache_count = 0;
 static STRADA_TLS uint64_t regex_cache_counter = 0;
@@ -16354,6 +16427,7 @@ static pcre2_code *regex_cache_lookup_len(const char *pattern, size_t pat_len, u
     RegexCacheEntry *e = &regex_cache[h];
     if (e->pattern && e->pattern_len == pat_len && e->options == options && memcmp(e->pattern, pattern, pat_len) == 0) {
         e->last_used = ++regex_cache_counter;
+        strada_rx_used(e->compiled, &e->uses);
         return e->compiled;
     }
     return NULL;
@@ -16379,6 +16453,7 @@ static pcre2_code *regex_cache_insert_len(const char *pattern, size_t pat_len, u
     e->pattern_len = pat_len;
     e->options = options;
     e->compiled = compiled;
+    e->uses = 0;
     e->last_used = ++regex_cache_counter;
     return compiled;
 }
@@ -16562,6 +16637,7 @@ typedef struct {
     char *text;
     size_t len;
     pcre2_code *re[2];
+    uint32_t uses[2];
 } StradaQrSlot;
 static STRADA_TLS StradaQrSlot qr_slots[QR_SLOTS];
 
@@ -16602,12 +16678,14 @@ static pcre2_code *qr_code_for(StradaValue *sv) {
         int errcode = 0;
         PCRE2_SIZE erroffset = 0;
         q->re[u] = strada_pcre2_compile_perl(q->text, q->len, u ? (PCRE2_UTF | PCRE2_UCP) : 0, &errcode, &erroffset);
-    }
+        q->uses[u] = 0;
+    } else strada_rx_used(q->re[u], &q->uses[u]);
     return q->re[u];
 }
 
 static void regex_cache_cleanup(void) {
     qr_slots_cleanup();
+    rx_stack_cleanup();
     for (int i = 0; i < REGEX_CACHE_SIZE; i++) {
         if (regex_cache[i].pattern) {
             free(regex_cache[i].pattern);
@@ -16897,7 +16975,7 @@ int strada_regex_match(const char *str, const char *pattern) {
     if (!re) return 0;
 
     pcre2_match_data *match_data = strada_md_acquire(re);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, strada_regex_subject_length(str), 0, 0, match_data, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, strada_regex_subject_length(str), 0, 0, match_data);
 
     strada_md_release(match_data);
     /* re is owned by the cache — do NOT free */
@@ -16969,7 +17047,7 @@ int strada_regex_match_global(const char *str, const char *pattern, const char *
     if (*pos > 0 && strada_regex_subject_utf8 && str == strada_regex_subject_pv
         && ((unsigned char)str[*pos] & 0xC0) != 0x80 && utf8_is_valid_cached(str, subject_length))
         mopt = PCRE2_NO_UTF_CHECK;
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, *pos, mopt, match_data, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, subject_length, *pos, mopt, match_data);
 
     if (rc >= 0) {
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);
@@ -17017,7 +17095,7 @@ static int regex_match_capture_re(const char *str, pcre2_code *re, const char *p
 
     pcre2_match_data *match_data = strada_md_acquire(re);
     PCRE2_SIZE subject_length = strada_regex_subject_length(str);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, 0, 0, match_data, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, subject_length, 0, 0, match_data);
 
     /* Perl rule:
      *   - Failed match: $1..$9, %+, $&, @-/@+, $`/$' all preserved.
@@ -17204,7 +17282,7 @@ StradaValue* strada_regex_match_all(const char *str, const char *pattern) {
 
     int rc = 0;
     while (offset < subject_length) {
-        rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, offset, 0, match_data, NULL);
+        rc = strada_rx_match(re, (PCRE2_SPTR)str, subject_length, offset, 0, match_data);
         if (rc < 0) break;
 
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);
@@ -17421,8 +17499,8 @@ static char* pcre2_do_substitute_len2(const char *str, size_t subject_length, in
 
     /* First call: determine output size */
     PCRE2_SIZE outlength = 0;
-    int rc = pcre2_substitute(re, (PCRE2_SPTR)str, slen, 0,
-                              sub_options, match_data, NULL,
+    int rc = rx_substitute(re, (PCRE2_SPTR)str, slen, 0,
+                              sub_options, match_data,
                               (PCRE2_SPTR)processed_repl, (PCRE2_SIZE)proc_repl_len,
                               NULL, &outlength);
 
@@ -17450,8 +17528,8 @@ static char* pcre2_do_substitute_len2(const char *str, size_t subject_length, in
     /* Remove OVERFLOW_LENGTH for the real call */
     sub_options &= ~PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
 
-    rc = pcre2_substitute(re, (PCRE2_SPTR)str, slen, 0,
-                          sub_options, match_data, NULL,
+    rc = rx_substitute(re, (PCRE2_SPTR)str, slen, 0,
+                          sub_options, match_data,
                           (PCRE2_SPTR)processed_repl, (PCRE2_SIZE)proc_repl_len,
                           output, &outlength);
 
@@ -17572,7 +17650,7 @@ int strada_regex_replace_capture_len2(const char *str, size_t subject_length, in
 
     /* First: do a match to extract captures and record %+, @-, @+, $`, $' */
     pcre2_match_data *cap_md = strada_md_acquire(re);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, 0, 0, cap_md, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, slen, 0, 0, cap_md);
 
     if (rc < 0) {
         strada_md_release(cap_md);
@@ -17641,16 +17719,16 @@ int strada_regex_replace_capture_len2(const char *str, size_t subject_length, in
                            PCRE2_SUBSTITUTE_UNSET_EMPTY | PCRE2_SUBSTITUTE_UNKNOWN_UNSET;
         if (global) sub_options |= PCRE2_SUBSTITUTE_GLOBAL;
         PCRE2_SIZE outlength = 0;
-        int rcs = pcre2_substitute(re, (PCRE2_SPTR)str, slen, 0,
-                                    sub_options, md, NULL,
+        int rcs = rx_substitute(re, (PCRE2_SPTR)str, slen, 0,
+                                    sub_options, md,
                                     (PCRE2_SPTR)processed_repl, (PCRE2_SIZE)proc_repl_len,
                                     NULL, &outlength);
         if (rcs == PCRE2_ERROR_NOMEMORY) {
             outlength += 1;
             PCRE2_UCHAR *output = sr_xmalloc(outlength);
             sub_options &= ~PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
-            rcs = pcre2_substitute(re, (PCRE2_SPTR)str, slen, 0,
-                                    sub_options, md, NULL,
+            rcs = rx_substitute(re, (PCRE2_SPTR)str, slen, 0,
+                                    sub_options, md,
                                     (PCRE2_SPTR)processed_repl, (PCRE2_SIZE)proc_repl_len,
                                     output, &outlength);
             if (rcs >= 0) {
@@ -17742,7 +17820,7 @@ StradaValue* strada_regex_find_all(const char *str, const char *pattern, const c
 
     int rc = 0;
     while (offset <= len) {
-        rc = pcre2_match_8(code, (PCRE2_SPTR)str, len, offset, match_opts, md, NULL);
+        rc = strada_rx_match(code, (PCRE2_SPTR)str, len, offset, match_opts, md);
         if (rc == PCRE2_ERROR_NOMATCH) {
             if (match_opts == 0) break;
             if (offset >= len) break;
@@ -17978,7 +18056,7 @@ static StradaArray* strada_regex_split_raw(const char *str, const char *pattern)
 
     int rc = 0;
     while (search_off <= subject_length) {
-        rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, search_off, 0, match_data, NULL);
+        rc = strada_rx_match(re, (PCRE2_SPTR)str, subject_length, search_off, 0, match_data);
         if (rc < 0) break;
 
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);
@@ -18075,7 +18153,7 @@ static StradaArray* strada_regex_split_limit_raw(const char *str, const char *pa
 
     int rc = 0;
     while (search_off <= subject_length && chunks < limit - 1) {
-        rc = pcre2_match(re, (PCRE2_SPTR)str, subject_length, search_off, 0, match_data, NULL);
+        rc = strada_rx_match(re, (PCRE2_SPTR)str, subject_length, search_off, 0, match_data);
         if (rc < 0) break;
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);
         PCRE2_SIZE match_start = ovector[0];
@@ -18146,7 +18224,7 @@ StradaArray* strada_regex_capture(const char *str, const char *pattern) {
     if (!re) return captures;
 
     pcre2_match_data *match_data = strada_md_acquire(re);
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, strada_regex_subject_length(str), 0, 0, match_data, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, strada_regex_subject_length(str), 0, 0, match_data);
 
     if (rc >= 0) {
         PCRE2_SIZE *ovector = pcre2_get_ovector_pointer(match_data);

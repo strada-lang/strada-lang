@@ -1,0 +1,21 @@
+# EXPECT: ARRAY 2 a1,b1 | ARRAY 2 1,2 | ARRAY 2 1,2 | HASH 2 1,2 | ARRAY 3,4
+# `return core::global_get(NAME);` of an array is one reference, whatever
+# filled the array: after `@m = map {...}` or sort(...) it was the elements,
+# and @{f()} failed with "Can't use string ("2") as an ARRAY ref" (compiled).
+our @a; our @m; our @s; our %h;
+func ga($n) { return core::global_get("main::" . $n); }
+func first_of($r) { return shift(@{$r}); }
+
+func main() int {
+    @a = (1, 2); @m = map { ("", "a", "b")[$_] . "1" } @a; @s = sort(2, 1); %h = map { $_ => 1 } @a;
+    my @o = ();
+    foreach my $n ("\@m", "\@s", "\@a") {
+        my $r = ga($n);
+        push(@o, ref($r) . " " . scalar(@{ga($n)}) . " " . join(",", @{ga($n)}));
+    }
+    push(@o, ref(ga("%h")) . " " . scalar(keys(%{ga("%h")})) . " " . join(",", sort(keys(%{ga("%h")}))));
+    my $x = first_of([[3, 4], 5]);
+    push(@o, ref($x) . " " . join(",", @{$x}));
+    say(join(" | ", @o));
+    return 0;
+}

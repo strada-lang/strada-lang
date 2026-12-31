@@ -1255,12 +1255,15 @@ func sem_our_cname(str $opkg, str $sigil, str $name) str {
 # A local named like a user function of package main (same C identifier)
 # hides the function from calls in its scope. Renamed, unless the enclosing
 # function has a __C__ block (which refers to locals by their Strada name).
+# The same for a name of the C headers.
 func sem_local_hides_func(scalar $ctx, str $name) int {
-    my scalar $fns = $ctx->{"functions"};
-    if (!defined($fns)) { return 0; }
-    my scalar $fi = $fns->{$name};
-    if (!defined($fi)) { return 0; }
-    if (($fi->{"is_registered"} + 0) != 1) { return 0; }
+    if (c_name_like_macro($name) == 0) {
+        my scalar $fns = $ctx->{"functions"};
+        if (!defined($fns)) { return 0; }
+        my scalar $fi = $fns->{$name};
+        if (!defined($fi)) { return 0; }
+        if (($fi->{"is_registered"} + 0) != 1) { return 0; }
+    }
     my scalar $cf = $ctx->{"current_func"};
     if (is_valid_node($cf) == 0) { return 0; }
     if (!exists($cf->{"__has_cblock"})) {
@@ -1371,9 +1374,9 @@ func sem_shadow_cname(scalar $ctx, scalar $scope, str $name, scalar $init) str {
 # the runtime or the compiler itself declare. $fnames: the C names of the
 # functions. A name a __C__ block uses is changed only when it cannot
 # compile as it is.
-func sem_file_name_taken(scalar $ast, scalar $fnames, str $name) int {
+func sem_file_name_taken(scalar $ast, scalar $fnames, str $name, int $macros) int {
     if (($fnames->{$name} + 0) == 1) { return 1; }
-    if ($name ne "main" && $name ne "NULL" && $name ne "unix" && $name ne "linux" && index(lc($name), "strada") != 0 && c_ident_reserved($name) == 0) { return 0; }
+    if (($macros == 0 || c_name_like_macro($name) == 0) && $name ne "main" && $name ne "NULL" && $name ne "unix" && $name ne "linux" && index(lc($name), "strada") != 0 && c_ident_reserved($name) == 0) { return 0; }
     my scalar $cbl = $ast->{"c_blocks"};
     my int $cn = $ast->{"c_block_count"} + 0;
     my int $ci = 0;
@@ -1456,7 +1459,9 @@ func register_globals(scalar $ctx, scalar $ast) void {
             next;
         }
 
-        if ($gvar_type != NODE_OUR_DECL() && sem_file_name_taken($ast, \%fnames, $name) == 1) {
+        my int $gv_macros = 1;
+        if ($gvar_type == NODE_CONST_DECL()) { $gv_macros = 0; }
+        if ($gvar_type != NODE_OUR_DECL() && sem_file_name_taken($ast, \%fnames, $name, $gv_macros) == 1) {
             $gvar->{"name"} = $name . "__fv";
         }
         scope_add_var($scope, $name, $sigil, $var_type, $line);

@@ -1,0 +1,24 @@
+# Regular expressions compiled to machine code look for a character 16 aligned
+# bytes at a time. That can read a few bytes behind the end of a text, never
+# past the page, and what is there is not used. Valgrind cannot know (PCRE2 has
+# the same list for its own tests). obj:??? is code made at run time.
+{
+   pcre2_jit_fast_search_cond
+   Memcheck:Cond
+   fun:ffc*
+}
+{
+   pcre2_jit_fast_search_addr16
+   Memcheck:Addr16
+   fun:ffc*
+}
+{
+   pcre2_jit_cond
+   Memcheck:Cond
+   obj:???
+}
+{
+   pcre2_jit_addr16
+   Memcheck:Addr16
+   obj:???
+}

@@ -186,6 +186,9 @@ Source files are *NAME*.strada, or *NAME*.sa for a program and *NAME*.sm for a m
 - **--exit-task-wait-ms** *N*
   How long the program waits at exit for thread-pool tasks that are still running (0 to 3600000, default 1000).
 
+- **--no-regex-jit**
+  Match regular expressions without machine code. Without this option a pattern that is used 16 times, or on a text of 8 KB or more, is compiled to machine code, which matches several times faster. Use it on a system that does not let programs make code at run time, or to compare.
+
 - **--no-pool**
   Debugging: turn off the runtime's free-list pools, so valgrind and AddressSanitizer report each block at the call that allocated it. Slower.
 

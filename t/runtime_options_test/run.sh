@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # Runtime settings are build-time options, never environment variables:
-#   strada --no-gc / --exit-task-wait-ms N / --no-pool / --debug-bless /
+#   strada --no-gc / --exit-task-wait-ms N / --no-pool / --no-regex-jit / --debug-bless /
 #          --check-cleanup=warn
-# (strada-interp takes the first four on its command line). A built program
+# (strada-interp takes all but the last on its command line). A built program
 # must behave the same whatever STRADA_GC, STRADA_EXIT_TASK_WAIT_MS,
 # STRADA_NO_POOL, STRADA_DEBUG_BLESS or STRADA_CLEANUP_CHECK_WARN is set to.
 #
@@ -135,6 +135,31 @@ check "--no-pool runs the same"    "10000 2" "$(./pool_off)"
 "$STRADAC" --no-pool --no-gc --debug-bless --exit-task-wait-ms 250 pool.strada pool_b.c >/dev/null 2>&1
 check "no option: main() sets nothing" "0" "$(grep -c 'strada_set_no_pool\|strada_gc_set_enabled(0)\|strada_set_debug_bless\|strada_set_exit_task_wait_ms' pool_a.c)"
 check "options are calls in main()"    "4" "$(grep -c '^    strada_set_no_pool(1);\|^    strada_gc_set_enabled(0);\|^    strada_set_debug_bless(1);\|^    strada_set_exit_task_wait_ms(250L);' pool_b.c)"
+
+# ---- regular expressions as machine code (seen as memory that can be run) ----
+cat > rx.strada <<'SRC'
+func main() int {
+    my int $n = 0;
+    for (my int $i = 0; $i < 50; $i++) { if (("key" . $i) =~ /^(\w+?)(\d+)$/) { $n += $2; } }
+    my str $big = ("x" x 20000) . "y";
+    if ($big =~ /(x+)y$/) { $n += length($1); }
+    my str $code = "no";
+    foreach my $l (split("\n", core::slurp("/proc/self/maps"))) {
+        if ($l =~ /^\S+ .wx/) { $code = "yes"; }
+    }
+    say($n . " " . $code);
+    return 0;
+}
+SRC
+if [ -r /proc/self/maps ]; then
+    "$STRADA" -O0 -o rx_default rx.strada && "$STRADA" -O0 --no-regex-jit -o rx_off rx.strada || { echo "FAIL: --no-regex-jit build"; exit 1; }
+    check "default: patterns become machine code"  "21225 yes" "$(./rx_default)"
+    check "--no-regex-jit: no machine code"        "21225 no"  "$(./rx_off)"
+    if [ -x "$INTERP" ]; then
+        check "VM default: machine code"           "21225 yes" "$("$INTERP" --no-jit rx.strada)"
+        check "VM --no-regex-jit"                  "21225 no"  "$("$INTERP" --no-jit --no-regex-jit rx.strada)"
+    fi
+fi
 
 # ---- cleanup check: abort or warn is chosen at build time ----
 cat > unbal.strada <<'SRC'

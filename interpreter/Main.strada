@@ -853,6 +853,7 @@ func print_usage() void {
     say("  --no-jit      Run bytecode in the interpreter loop only (no native code)");
     say("  --no-gc       Start with the runtime's cycle collector off");
     say("  --exit-task-wait-ms N  How long exit waits for running pool tasks (default 1000)");
+    say("  --no-regex-jit  Match regular expressions without compiling them to machine code");
     say("  --no-pool     Debug: no free-list pools in the runtime");
     say("  --debug-bless Debug: trace bless and method dispatch to stderr");
     say("  -h, --help    Show this help message");
@@ -983,6 +984,7 @@ func main() int {
     my int $rt_no_gc = 0;
     my int $vm_no_jit = 0;
     my int $rt_no_pool = 0;
+    my int $rt_no_regex_jit = 0;
     my int $rt_debug_bless = 0;
     my int $rt_exit_ms = -1;
 
@@ -1012,6 +1014,8 @@ func main() int {
             $vm_no_jit = 1;
         } elsif ($parsing_opts == 1 && $arg eq "--no-gc") {
             $rt_no_gc = 1;
+        } elsif ($parsing_opts == 1 && $arg eq "--no-regex-jit") {
+            $rt_no_regex_jit = 1;
         } elsif ($parsing_opts == 1 && $arg eq "--no-pool") {
             $rt_no_pool = 1;
         } elsif ($parsing_opts == 1 && $arg eq "--debug-bless") {
@@ -1074,6 +1078,7 @@ func main() int {
     __C__ {
         if (strada_to_int(vm_no_jit)) vm_set_no_jit(1);
         if (strada_to_int(rt_no_pool)) strada_set_no_pool(1);
+        if (strada_to_int(rt_no_regex_jit)) strada_set_no_regex_jit(1);
         if (strada_to_int(rt_no_gc)) strada_gc_set_enabled(0);
         if (strada_to_int(rt_debug_bless)) strada_set_debug_bless(1);
         if (strada_to_int(rt_exit_ms) >= 0) strada_set_exit_task_wait_ms((long)strada_to_int(rt_exit_ms));

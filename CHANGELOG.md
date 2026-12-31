@@ -7,6 +7,9 @@
 Changes you may notice (details in docs/LANGUAGE_GUIDE.md, "How an
 expression is evaluated" and "Integers and floating point"):
 
+- **Regular expressions run as machine code** (2026-12-31) once a pattern has
+  been used 16 times, or at once on a long text: 3 to 7 times faster matching.
+  `--no-regex-jit` builds a program without it.
 - **A builtin called with too many arguments is a compile error**
   (2026-12-21), compiled and under `strada-interp`:
   `too many arguments to 'uc': expected at most 1, got 2`. The extra

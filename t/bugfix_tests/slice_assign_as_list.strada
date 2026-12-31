@@ -1,0 +1,29 @@
+# EXPECT: 0,1,2 | 3 | 7,8 | 2 | 5,6,9 | 3,4 | 7,8 | 1,2 | x:k1,x:k2 | 4-5 | 6,7 | kv | 2 2
+# `@h{...} = LIST` and `@a[...] = LIST` where a list is wanted give the
+# elements, as in Perl (they gave their count); one value is still the count.
+my %h; my @k = ("a", "b", "c");
+func hh { return \%h; }
+func kk { return \@k; }
+func f2 { return @{hh()}{@{kk()}} = (0 .. 5); }
+func f4 { return @h{"a", "b"} = (7, 8); }
+func f5 { my @z; return @z[0, 1] = (7, 8); }
+func cnt(...@l) { return scalar(@l); }
+
+func main() int {
+    my @o = ();
+    my @r = f2(); push(@o, join(",", @r));
+    my $r = f2(); push(@o, $r);
+    @r = f4(); push(@o, join(",", @r));
+    $r = f4(); push(@o, $r);
+    push(@o, join(",", (@h{"a", "b"} = (5, 6)), 9));
+    my @m = (@h{"a", "b"} = (3, 4)); push(@o, join(",", @m));
+    push(@o, join(",", f5()));
+    my @a = (0, 0, 0); push(@o, join(",", @a[1, 2] = (1, 2)));
+    my $u = {}; push(@o, join(",", map { "x:" . $_ } (@{$u->{"new"}}{"p", "q"} = ("k1", "k2"))));
+    my @i = (0, 1); push(@o, join("-", (@a[@i] = (4, 5))));
+    push(@o, join(",", (@{$u->{"arr"}}[0, 1] = (6, 7))));
+    my $s = ""; foreach my $e (@h{"x", "y"} = ("k", "v")) { $s .= $e; } push(@o, $s);
+    push(@o, cnt(@h{"x", "y"} = (1, 2)) . " " . scalar(@h{"x", "y"} = (1, 2)));
+    say(join(" | ", @o));
+    return 0;
+}

@@ -1,0 +1,81 @@
+# EXPECT: 40 40 40 40 | 60000 a1 | 60000 1 | X 1 | 40000 | 40000 y | 3 x | gave up 1903 | 12 é | 60000 8
+# A cached pattern is compiled to machine code when it is used for the 16th
+# time, or at once on a long text. Every form has to give the same answer
+# before and after that, also when a match needs more than the 32 KB of stack
+# such code starts with, or runs into the step limit.
+func tag(str $s) str { return "<" . $s . ">"; }
+
+func main() int {
+    my array @out = ();
+    my int $m = 0; my int $l = 0; my int $s = 0; my int $q = 0;
+    my scalar $re = qr/^(\w+)=(\d+)$/i;
+    for (my int $i = 0; $i < 40; $i++) {
+        my str $t = "Key" . $i . "=" . ($i * 7);
+        if ($t =~ /^(\w+)=(\d+)$/ && $1 eq "Key" . $i && $2 == $i * 7) { $m++; }
+        my ($k, $v) = $t =~ /^([a-z]+\d+)=(.*)$/i;
+        if ($k eq "Key" . $i && $v == $i * 7) { $l++; }
+        my str $u = $t;
+        $u =~ s/(\d+)=/<$1>/;
+        my str $w = $t;
+        $w =~ s/(\d+)=/tag($1)/e;
+        if ($u eq $w && $u eq "Key<" . $i . ">" . ($i * 7)) { $s++; }
+        if ($t =~ $re && $2 == $i * 7 && "Key=x" !~ $re) { $q++; }
+    }
+    push(@out, "${m} ${l} ${s} ${q}");
+
+    # a stack entry for each of 60000 rounds
+    my str $deep = ("ab" x 30000);
+    my int $n = 0;
+    my str $last = "";
+    if (($deep . "1") =~ /^((?:(a)|b)*)(\d)$/) { $n = length($1); $last = $2 . $3; }
+    push(@out, $n . " " . $last);
+    my array @caps = $deep =~ /^((?:(a)|b)*)$/;
+    push(@out, length($caps[0]) . " " . scalar(split(/^(?:(?:(a)|b)*)$/, $deep . "-")));
+    my str $sub = $deep;
+    $sub =~ s/^(?:(a)|b)*$/X/;
+    push(@out, $sub . " " . length($sub));
+
+    # long texts, one operation each
+    my str $words = "word1 " x 40000;
+    my int $c = 0;
+    while ($words =~ /(\w+)\s/g) { $c++; }
+    push(@out, $c);
+    my str $w2 = $words;
+    $w2 =~ s/w(or)d(\d) /y/g;
+    push(@out, length($w2) . " " . substr($w2, 39999, 1));
+    my array @parts = split(/\s*,\s*/, ("x" x 10000) . " , b,c");
+    push(@out, scalar(@parts) . " " . substr($parts[0], 9999, 1));
+
+    # the step limit is an error however often the pattern was used
+    my int $gave_up = 0;
+    my str $bad = ("a" x 28) . "!";
+    for (my int $i = 0; $i < 22; $i++) {
+        my str $t = "aab";
+        if ($i == 0 || $i > 19) { $t = $bad; }
+        try { if ($t =~ /^(?:(?:a+)+)+[bc]$/) { $gave_up += 100; } }
+        catch ($e) { if ($e =~ /too much backtracking/) { $gave_up++; } }
+    }
+    push(@out, "gave up " . $gave_up);
+
+    # characters and bytes
+    my str $uni = "caf\x{e9} \x{263a} " x 12;
+    my int $chars = 0;
+    my str $e = "";
+    while ($uni =~ /\w+?(\W?)([^\x00-\x7f])\s/g) { $chars++; $e = $2; }
+    push(@out, $chars . " " . $e);
+
+    # threads have patterns and stacks of their own
+    my array @th = ();
+    for (my int $i = 0; $i < 4; $i++) {
+        push(@th, thread::create(func () {
+            my int $ok = 0;
+            for (my int $j = 0; $j < 20; $j++) { if ($deep =~ /^((?:(a)|b)*)$/ && length($1) == 60000) { $ok++; } }
+            return $ok;
+        }));
+    }
+    my int $all = 0;
+    foreach my $t (@th) { if (thread::join($t) == 20) { $all += 2; } }
+    push(@out, length($deep) . " " . $all);
+    say(join(" | ", @out));
+    return 0;
+}

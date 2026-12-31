@@ -4427,6 +4427,7 @@ typedef struct {
 #ifdef HAVE_PCRE2
     pcre2_code *compiled;
     pcre2_match_data *match_data;
+    uint32_t uses;
 #else
     regex_t compiled;
     int valid;
@@ -4505,6 +4506,7 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
         if (he->pattern && he->opts == opts && he->pat_len == pat_len &&
             (pat_len == 0 || memcmp(he->pattern, pattern, pat_len) == 0)) {
             *md_out = he->match_data;
+            strada_rx_used(he->compiled, &he->uses);
             return he->compiled;
         }
     }
@@ -4517,6 +4519,7 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
     if (e->pattern && e->hash == h && e->opts == opts && e->pat_len == pat_len &&
         (pat_len == 0 || memcmp(e->pattern, pattern, pat_len) == 0)) {
         *md_out = e->match_data;
+        strada_rx_used(e->compiled, &e->uses);
         return e->compiled;
     }
     /* Evict old entry (lazy captures may still need its name table) */
@@ -4532,6 +4535,7 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
         e->pattern[pat_len] = '\0';
     }
     e->pat_len = pat_len;
+    e->uses = 0;
     e->hash = h;
     e->opts = opts;
     e->compiled = re;
@@ -4872,7 +4876,7 @@ static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_ut
     uint32_t opts = is_utf8 ? (PCRE2_UTF | PCRE2_UCP) : 0;
     pcre2_code *re = regex_cache_get(vm, pattern, pat_len, opts, &md, &need_free);
     if (!re) return 0;
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, 0, 0, md, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, slen, 0, 0, md);
     if (rc > 0) {
         vm_rx_record(vm, re, str, is_utf8, pcre2_get_ovector_pointer(md), rc, need_free);
     } else if (__builtin_expect(strada_regex_is_limit(rc), 0)) {
@@ -4970,8 +4974,8 @@ static int vm_regex_find_u8(VM *vm, const char *str, size_t slen, int is_utf8, c
     pcre2_code *re = regex_cache_get(vm, pattern, pat_len, opts, &md, &need_free);
     if (!re) return 0;
     /* is_utf8 2: a //g loop goes on in a text known to be valid UTF-8 */
-    int rc = pcre2_match(re, (PCRE2_SPTR)str, slen, start,
-                         is_utf8 == 2 && start > 0 ? PCRE2_NO_UTF_CHECK : 0, md, NULL);
+    int rc = strada_rx_match(re, (PCRE2_SPTR)str, slen, start,
+                         is_utf8 == 2 && start > 0 ? PCRE2_NO_UTF_CHECK : 0, md);
     if (rc > 0) {
         PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
         vm_rx_record(vm, re, str, is_utf8 != 0, ov, rc, need_free);
@@ -5106,7 +5110,7 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
     size_t copied = 0;   /* subject bytes already copied to out */
     uint32_t mflags = 0;
     while (pos <= slen) {
-        int rc = pcre2_match(re, (PCRE2_SPTR)s, slen, pos, mflags, md, NULL);
+        int rc = strada_rx_match(re, (PCRE2_SPTR)s, slen, pos, mflags, md);
         if (rc == PCRE2_ERROR_NOMATCH) {
             if (mflags == 0) break;
             /* empty match at pos could not be extended: copy one character, move on */

@@ -91,6 +91,7 @@
 #endif
 typedef void regex_t;
 typedef void pcre2_code;
+typedef void pcre2_match_data;
 #ifndef PCRE2_SIZE
 #define PCRE2_SIZE size_t   /* as pcre2.h, which is not included here */
 #endif
@@ -1107,6 +1108,7 @@ void strada_gc_mutex_lock(pthread_mutex_t *mtx); /* pthread_mutex_lock that is G
 void strada_gil_release(void);
 void strada_gil_acquire(void);
 int strada_gil_enabled(void);
+void strada_set_no_regex_jit(int on);       /* build option --no-regex-jit */
 void strada_set_no_pool(int on);            /* build option --no-pool */
 void strada_set_debug_bless(int on);        /* build option --debug-bless */
 void strada_set_exit_task_wait_ms(long ms); /* build option --exit-task-wait-ms */
@@ -1133,6 +1135,14 @@ int  strada_arena_active(void);          /* 1 if an arena is currently active */
 int strada_sv_strcmp(StradaValue *a, StradaValue *b);  /* binary-safe <0, 0, >0 */
 int strada_str_eq_lit(StradaValue *sv, const char *lit);
 int strada_str_ne_lit(StradaValue *sv, const char *lit);
+/* `$x eq "text"` as generated: LEN is the literal's length, never a NUL in it.
+ * A plain string is decided here; numbers, objects, undef, tied values (and
+ * a string whose length is not recorded: 0) go to the function. */
+static inline int strada_str_eq_litn(StradaValue *sv, const char *lit, size_t len) {
+    if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_STR && !sv->meta && sv->struct_size)
+        return sv->struct_size == len && memcmp(sv->value.pv, lit, len) == 0;
+    return strada_str_eq_lit(sv, lit);
+}
 int strada_str_lt_lit(StradaValue *sv, const char *lit);
 int strada_str_gt_lit(StradaValue *sv, const char *lit);
 int strada_str_le_lit(StradaValue *sv, const char *lit);
@@ -2345,6 +2355,13 @@ StradaValue* strada_closure_new_shared(void *func, int params, int captures, Str
 StradaValue* strada_funcref_new(void *func, int params, int is_variadic, int is_void, int fixed_params);
 StradaValue* strada_closure_call(StradaValue *closure, int argc, ...);
 #ifdef HAVE_PCRE2
+/* matching through PCRE2's machine code (strada_runtime.c) */
+#define STRADA_RX_JIT_USES 16
+void strada_rx_jit_make(pcre2_code *re);
+int strada_rx_match(pcre2_code *re, const unsigned char *str, size_t len, size_t off, uint32_t opts, pcre2_match_data *md);
+static inline void strada_rx_used(pcre2_code *re, uint32_t *uses) {
+    if (*uses < STRADA_RX_JIT_USES && ++*uses == STRADA_RX_JIT_USES) strada_rx_jit_make(re);
+}
 pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint32_t options,
                                       int *errcode, PCRE2_SIZE *erroffset);
 #endif

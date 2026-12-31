@@ -7856,6 +7856,8 @@ func parser_return_rep(scalar $parser, scalar $value, int $ret_line) scalar {
 }
 
 func parser_make_return(scalar $parser, scalar $value, int $ret_line) scalar {
+    # return @h{KEYS} = LIST: the elements to a list
+    if (ast_is_slice_assign($value) > 0 && (($parser->{"fn_ret_one"} + 0) != 1 || ($parser->{"fn_ret_dyn"} + 0) == 1)) { $value = ast_slice_assign_list($value); }
     if ($value && ($parser->{"fn_ret_dyn"} + 0) == 1 && ast_logic_capable($value) == 1) { return parser_return_logic($parser, $value, $ret_line); }
     # return do { ...; LAST }: { ...; return LAST; }
     if ($value && $value->{"type"} == NODE_DO_EXPR() && !$value->{"was_list"} && $value->{"block"}) {

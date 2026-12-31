@@ -1,5 +1,5 @@
 # Makefile for bundled PCRE2-8 static library
-# Builds libpcre2-8.a with minimal config (8-bit only, no JIT, no PCRE2-16/32)
+# Builds libpcre2-8.a with minimal config (8-bit only, no PCRE2-16/32)
 
 CC ?= gcc
 CFLAGS ?= -O2
@@ -14,9 +14,16 @@ CFLAGS += -fPIC -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DPCRE2_STATIC -I. -Is
 # Passed as -D (not edited into config.h) because config.h is regenerated from
 # src/config.h.generic on clean builds.
 CFLAGS += -DSUPPORT_UNICODE=1
+# Machine code for patterns (strada_rx_jit_make in the runtime). On a processor
+# PCRE2's compiler does not know, build with JIT= : matching is then done by
+# the interpreter, as before.
+JIT ?= 1
+ifeq ($(JIT),1)
+CFLAGS += -DSUPPORT_JIT=1
+endif
 AR ?= ar
 
-# Core PCRE2-8 source files (no JIT, no POSIX wrapper, no fuzzer, no dftables)
+# Core PCRE2-8 source files (no POSIX wrapper, no fuzzer, no dftables)
 SRCS = src/pcre2_auto_possess.c \
        src/pcre2_chkdint.c \
        src/pcre2_compile.c \
@@ -27,6 +34,7 @@ SRCS = src/pcre2_auto_possess.c \
        src/pcre2_error.c \
        src/pcre2_extuni.c \
        src/pcre2_find_bracket.c \
+       src/pcre2_jit_compile.c \
        src/pcre2_maketables.c \
        src/pcre2_match.c \
        src/pcre2_match_data.c \

@@ -3039,6 +3039,18 @@ func str_has_nul(str $s) int {
     return 0;
 }
 
+# The C function that compares a value with a string literal, and its literal
+# argument: eq and ne are decided inline, with the literal's length
+func lit_cmp_name(str $op) str {
+    if ($op eq "eq") { return "strada_str_eq_litn"; }
+    if ($op eq "ne") { return "!strada_str_eq_litn"; }
+    return "strada_str_" . $op . "_lit";
+}
+func gen_lit_cmp_arg(scalar $cg, str $text, str $op) void {
+    gen_str_literal_c($cg, $text);
+    if ($op eq "eq" || $op eq "ne") { emit($cg, ", " . bytes($text)); }
+}
+
 # Generate string comparison with proper cleanup of temporaries
 # If one side is a string literal, use strada_str_*_lit to avoid creating temporaries
 func gen_str_cmp(scalar $cg, scalar $expr, str $op) void {
@@ -3073,19 +3085,15 @@ func gen_str_cmp(scalar $cg, scalar $expr, str $op) void {
             gen_expression($cg, $left);
             emit($cg, "; ");
             if ($c1_push == 1) { emit($cg, "strada_cleanup_push(__cmp_l); "); }
-            emit($cg, "int __cmp_r = strada_str_");
-            emit($cg, $cmp_suffix);
-            emit($cg, "_lit(__cmp_l, ");
-            gen_str_literal_c($cg, $right->{"value"});
+            emit($cg, "int __cmp_r = " . lit_cmp_name($cmp_suffix) . "(__cmp_l, ");
+            gen_lit_cmp_arg($cg, $right->{"value"}, $cmp_suffix);
             if ($c1_push == 1) { emit($cg, "); strada_cleanup_pop_decref(__cmp_l); strada_new_int(__cmp_r); })"); }
             else { emit($cg, "); strada_decref(__cmp_l); strada_new_int(__cmp_r); })"); }
         } else {
-            emit($cg, "strada_new_int(strada_str_");
-            emit($cg, $cmp_suffix);
-            emit($cg, "_lit(");
+            emit($cg, "strada_new_int(" . lit_cmp_name($cmp_suffix) . "(");
             gen_expression($cg, $left);
             emit($cg, ", ");
-            gen_str_literal_c($cg, $right->{"value"});
+            gen_lit_cmp_arg($cg, $right->{"value"}, $cmp_suffix);
             emit($cg, "))");
         }
         return;
@@ -3111,19 +3119,15 @@ func gen_str_cmp(scalar $cg, scalar $expr, str $op) void {
             gen_expression($cg, $right);
             emit($cg, "; ");
             if ($c2_push == 1) { emit($cg, "strada_cleanup_push(__cmp_r); "); }
-            emit($cg, "int __cmp_res = strada_str_");
-            emit($cg, $swapped);
-            emit($cg, "_lit(__cmp_r, ");
-            gen_str_literal_c($cg, $left->{"value"});
+            emit($cg, "int __cmp_res = " . lit_cmp_name($swapped) . "(__cmp_r, ");
+            gen_lit_cmp_arg($cg, $left->{"value"}, $swapped);
             if ($c2_push == 1) { emit($cg, "); strada_cleanup_pop_decref(__cmp_r); strada_new_int(__cmp_res); })"); }
             else { emit($cg, "); strada_decref(__cmp_r); strada_new_int(__cmp_res); })"); }
         } else {
-            emit($cg, "strada_new_int(strada_str_");
-            emit($cg, $swapped);
-            emit($cg, "_lit(");
+            emit($cg, "strada_new_int(" . lit_cmp_name($swapped) . "(");
             gen_expression($cg, $right);
             emit($cg, ", ");
-            gen_str_literal_c($cg, $left->{"value"});
+            gen_lit_cmp_arg($cg, $left->{"value"}, $swapped);
             emit($cg, "))");
         }
         return;
