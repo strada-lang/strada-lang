@@ -1433,6 +1433,10 @@ typedef struct VM {
     int exc_trace_keep;          /* the throw site's (set when it re-raises in the caller) */
     int exc_from_die;            /* the pending exception came from die() (uncaught: bare message) */
     size_t gc_threshold;
+    size_t gc_live;    /* objects its last collection left */
+    size_t gc_own_threshold;  /* a worker's own trigger (gc_threshold is also written by other threads) */
+    size_t bi_top;     /* while a builtin / native call runs: the end of its arguments on the stack,
+                        * which it has popped into C variables (0 none, SIZE_MAX not on the stack any more) */
     int gc_pause;
     int has_weakrefs;
     /* Re-entrant VM save/restore + exception trapping */

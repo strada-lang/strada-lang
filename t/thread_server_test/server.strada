@@ -1,0 +1,125 @@
+# A server of 8 worker threads (JSON, regexes, objects with a DESTROY, closures,
+# exceptions, weak references, SQLite, a cache, templates) and 12 clients in 3
+# other processes. Every answer is compared with the one the client computes
+# alone; all objects must have been destroyed and memory must not grow.
+#   server.strada SECONDS [MAX_MB]
+use lib "lib";
+use JSON; use DBI; use DBI::Pool; use Cache; use Metrics; use Template; use Digest::SHA;
+package Shape; has ro str $name (required); has rw num $size = 1.5; has rw scalar $parent;
+func area($self) num { return $self->size() * $self->size(); }
+func label($self) str { return $self->name() . sprintf(":%.2f", $self->area()); }
+package Box; extends Shape; has rw int $tag = 3;
+before "label" func ($self) { $self->size($self->size() + 0); };
+func add($self, $k) { $k->{"parent"} = $self; core::weaken($k->{"parent"}); push(@{$self->{"items"}}, $k); return $self; }
+func total($self) num { my $t = 0; foreach my $k (@{$self->{"items"}}) { $t += $k->area(); } return $t; }
+func DESTROY($self) { async::atomic_add($main::dead, 1); }
+package NotFound; func new($c, $m) { return bless({ msg => $m }, $c); }
+package main;
+our $dead; our $made; our $topic = "none"; our $pool; our $cache; our %shared = (); our $lock; our $served; our $reg; our $hits;
+my $nthreads = 8;
+func deep(int $n) int { return $n <= 0 ? 0 : 1 + deep($n - 1); }
+func work(int $k, int $db) str {
+    my @out = ();
+    my $text = join(" ", map { "w" . ($_ * $k % 97) . "=" . ($_ + $k) } (1 .. 30));
+    my %h = (); my $c = 0;
+    while ($text =~ /(\w)(\d+)=(\d+)/g) { $h{$2} .= $3 . ","; $c += $2; }
+    push(@out, $c, scalar(keys(%h)), join("|", map { $_ . ":" . $h{$_} } sort(keys(%h))));
+    (my $t = $text) =~ s/(\d+)=(\d+)/$2-$1/g; push(@out, length($t), substr($t, $k % 50, 12));
+    my $doc = { k => $k, list => [1 .. ($k % 7 + 1)], nested => { a => "é" . $k, b => undef, c => [ { x => $k * 1.5 } ] } };
+    my $back = JSON::decode(JSON::encode($doc)); push(@out, $back->{"nested"}{"a"}, $back->{"nested"}{"c"}[0]{"x"}, scalar(@{$back->{"list"}}));
+    my $box = Box::new("name", "b" . $k, "size", $k % 5 + 0.5); async::atomic_add($made, 1);
+    foreach my $i (1 .. 4) { $box->add(Shape::new("name", "s" . $i, "size", $i + $k % 3)); }
+    push(@out, $box->label(), $box->total(), $box->{"items"}[0]->parent()->name());
+    my @cb = map { my $n = $_; func ($x) { $n += $x; return $n; } } (1 .. 5); my $sum = 0; foreach my $f (@cb) { $f->($k); $sum += $f->(1); } push(@out, $sum);
+    foreach my $j (0 .. 3) { try { if (($k + $j) % 4 == 0) { throw NotFound->new("n" . $j); } elsif (($k + $j) % 4 == 1) { die("plain " . $j . "\n"); } push(@out, "ok" . $j); }
+        catch (NotFound $e) { push(@out, "nf-" . $e->{"msg"}); } catch ($e) { push(@out, "e-" . substr($e, 0, 7)); } finally { $c++; } }
+    my $ring = { n => $k }; $ring->{"self"} = { up => $ring };                 # a cycle
+    my @el = ("p" . $k, "q"); my $wr = \$el[0]; core::weaken($wr); $el[0] = "r" . $k; push(@out, $$wr); shift(@el); push(@out, defined($wr) ? "bad" : "gone");
+    push(@out, $c, deep(50), sprintf("%05d %-6s| %x %.3f", $k, "ab", $k, $k / 7), uc("straße"), join(",", sort { $b <=> $a } map { ($_ * 7919 + $k) % 101 } (1 .. 20)));
+    push(@out, Digest::SHA::sha256_hex("s" . $k));
+    if ($db) {
+        my $id = $k % 50; my $v;
+        my $r = $pool->with(func ($dbh) { return DBI::selectrow_hashref($dbh, "SELECT name, val FROM t WHERE id = ?", [$id]); });
+        push(@out, $r->{"name"} . "/" . $r->{"val"});
+        $v = $cache->get_or_set("c" . ($k % 40), func () { return [ "v" . ($k % 40), $k % 40 ]; }); push(@out, $v->[0], $v->[1]);
+        async::lock($lock); $shared{"k" . ($k % 300)}++; $served++; if ($k % 97 == 0) { %shared = (); } async::unlock($lock);
+        $hits->inc();
+    } else { push(@out, "n" . ($k % 50) . "/" . ($k % 50) * 3, "v" . ($k % 40), $k % 40); }
+    return join(";", map { defined($_) ? $_ : "undef" } @out);
+}
+func tmpl(int $k) str {
+    my $tt = Template::new(undef);
+    my $o = $tt->process_string("[% FOREACH i IN list %][% i %]-[% n | html %],[% END %]", { list => [1 .. ($k % 6 + 1)], n => "<" . $k . ">" }); return $o;
+}
+func answer(int $k, int $db) str { return core::byte_length("") . work($k, $db) . "#" . tmpl($k); }
+func serve($s) {
+    core::setsockopt($s, 6, 1, 1);
+    while (1) {
+        my $line = core::readline($s); last unless defined($line);
+        my %head = ();
+        while (defined(my $l = core::readline($s))) { $l =~ s/\r$//; last if $l eq ""; if ($l =~ /^([\w-]+):\s*(.*)$/) { $head{lc($1)} = $2; } }
+        last unless $line =~ m{^GET /(\d+) HTTP};
+        my $k = int($1); my $body = answer($k, 1);
+        { local $topic = "t" . $k; core::usleep(200) if $k % 11 == 0; }
+        my $keep = ($head{"connection"} // "") ne "close";
+        core::socket_send($s, "HTTP/1.1 200 OK\r\nContent-Length: " . core::byte_length($body) . "\r\nX-K: " . $k . "\r\n\r\n" . $body);
+        core::socket_flush($s);
+        last unless $keep;
+    }
+    core::socket_close($s);
+}
+func rss() int { my $t = core::slurp("/proc/self/status"); return $t =~ /VmRSS:\s+(\d+)/ ? int($1) : 0; }
+func client(int $port, int $id, int $secs) scalar {
+    my $end = core::time() + $secs; my $n = 0; my $bad = 0; my $k = $id * 100003;
+    while (core::time() < $end) {
+        my $s = core::socket_client("127.0.0.1", $port); if (!defined($s)) { $bad++; core::usleep(10000); next; }
+        my $per = 1 + $k % 20;
+        foreach my $i (1 .. $per) {
+            $k = ($k * 1103515245 + 12345) % 1000003;
+            core::socket_send($s, "GET /" . $k . " HTTP/1.1\r\nHost: x\r\nConnection: " . ($i == $per ? "close" : "keep-alive") . "\r\n\r\n"); core::socket_flush($s);
+            my $st = core::readline($s); my $len = 0; if (!defined($st)) { $bad++; say("client " . $id . ": closed at " . $k); last; }
+            while (defined(my $l = core::readline($s))) { $l =~ s/\r$//; last if $l eq ""; $len = int($1) if $l =~ /^Content-Length: (\d+)/; }
+            my $b = ""; while (core::byte_length($b) < $len) { my $x = core::socket_recv($s, $len - core::byte_length($b)); last if !defined($x) || $x eq ""; $b .= $x; }
+            my $want = answer($k, 0);
+            if ($b ne $want && $b ne core::pack("a*", $want)) { $bad++; if ($bad < 3) { say("client " . $id . " k=" . $k . "\n got  " . $b . "\n want " . $want); } }
+            $n++;
+        }
+        core::socket_close($s);
+    }
+    return [$n, $bad];
+}
+func setup(str $f) {
+    $dead = async::atomic(0); $made = async::atomic(0); $lock = async::mutex();
+    my $d = DBI::connect("dbi:SQLite:" . $f, "", ""); DBI::do_sql($d, "CREATE TABLE t (id INTEGER, name TEXT, val INTEGER)");
+    foreach my $i (0 .. 49) { DBI::do_sql($d, "INSERT INTO t VALUES (" . $i . ", 'n" . $i . "', " . $i * 3 . ")"); } DBI::disconnect($d);
+    $pool = DBI::Pool->new(dsn => "dbi:SQLite:" . $f, max => 4); $cache = Cache->new(max => 25, ttl => 1); $reg = Metrics->new(); $hits = $reg->counter("hits", "h");
+}
+func main(int $argc, array @argv) int {
+    my $secs = int($argv[1] // 20); my $max = int($argv[2] // 0); my $f = core::mkdtemp("/tmp/strada_srvXXXXXX"); 
+    my $srv = core::socket_server(0); my $port = core::getsockname($srv)->{"port"};
+    my @pid = ();
+    foreach my $p (1 .. 3) {
+        my $pid = core::fork();
+        if ($pid == 0) {
+            core::socket_close($srv); $dead = async::atomic(0); $made = async::atomic(0);
+            my @t = map { my $id = $p * 10 + $_; thread::create(func () { return client($port, $id, $secs); }) } (1 .. 4); my ($n, $b) = (0, 0);
+            foreach my $t (@t) { my $r = thread::join($t); $n += $r->[0]; $b += $r->[1]; }
+            say("client process " . $p . ": " . $n . " requests, " . $b . " bad"); core::_exit($b ? 1 : 0);
+        }
+        push(@pid, $pid);
+    }
+    setup($f . "/t.db");
+    my $ch = async::channel(64);
+    my @w = map { thread::create(func () { while (1) { my $s = async::recv($ch); last if !ref($s) && $s eq "stop"; try { serve($s); } catch ($e) { say("SERVER ERROR: " . $e); } } return 1; }) } (1 .. $nthreads);
+    my $stop = async::atomic(0);
+    my $acc = thread::create(func () { while (!async::atomic_load($stop)) { my $r = core::poll([{ fd => core::fileno($srv), events => 1 }], 200); next unless $r > 0; my $s = core::socket_accept($srv); async::send($ch, $s) if defined($s); } return 1; });
+    my $fail = 0; my $t0 = core::time(); my @mem = ();
+    while (@pid) { core::usleep(500000); push(@mem, rss()); @pid = grep { my $r = core::waitpid($_, 1); if (defined($r)) { $fail++ if $r != 0; } !defined($r) } @pid; if (core::time() - $t0 > $secs + 60) { say("FAIL: hang"); core::_exit(3); } }
+    async::atomic_store($stop, 1); thread::join($acc); foreach my $i (1 .. $nthreads) { async::send($ch, "stop"); } foreach my $w (@w) { thread::join($w); }
+    core::gc_collect();
+    say("served " . $served . ", boxes made " . async::atomic_load($made) . " destroyed " . async::atomic_load($dead) . ", memory " . $mem[int(@mem / 3)] . " KB, at the end " . $mem[-1] . " KB" . ", failed clients " . $fail);
+    if (async::atomic_load($made) != async::atomic_load($dead)) { say("FAIL: objects not destroyed"); $fail++; }
+    if ($max && @mem && $mem[-1] > $max * 1024) { say("FAIL: memory grew to " . $mem[-1] . " KB"); $fail++; }
+    $pool->close(); core::unlink($f . "/t.db"); core::rmdir($f);
+    return $fail;
+}

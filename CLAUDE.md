@@ -2426,9 +2426,7 @@ runs Strada code. Runtime only (`strada_gil_*` / `gil_*` in strada_runtime.c):
   captured scalars passed down calls, nested structures, in-place append):
   clean after the closure fix. `t/bugfix_tests/gil_reader_writer.strada` is
   the short form.
-- VM limit found on the way (not a lock problem): a worker thread's garbage
-  is collected only when the thread ends, and the root marks it on every
-  collection, so a long-lived allocating thread makes each collection slower.
+- (A thread's garbage in the VM is collected while it runs since 2026-12-31, below.)
 - **Stage 4 (blocking I/O).** `io_block_enter`/`io_block_leave` hand the lock
   over and keep the handle value alive (another thread may drop the last
   reference to a socket this thread is blocked on): socket accept, connect,
@@ -6388,12 +6386,42 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `weak_reference_to_captured`, leak test `test_weak_element_refs`.
 - `core::fileno` of a socket is its descriptor (it was -1). Test
   `fileno_of_socket`.
-- **Threaded server under load (2026-12-31)**: 8 worker threads and 12 clients
-  (JSON, regexes, objects, closures, exceptions, SQLite, cache, templates), every
-  answer compared with the one computed alone: no wrong answer, compiled and VM;
-  AddressSanitizer and ThreadSanitizer clean, memory steady compiled. Known: in
-  the VM the garbage of a thread is collected only when the thread ends, so a
-  server of long-lived threads grows (1 GB after 13,000 requests).
+- **Threaded server under load (2026-12-31)**: `t/thread_server_test/server.strada SECONDS
+  [MAX_MB]`: 8 worker threads, 12 clients in 3 processes (JSON, regexes, objects,
+  closures, exceptions, weak references, SQLite, cache, templates); every answer is
+  compared with the one computed alone, all objects must be destroyed, memory must
+  stay flat. Run it (and once under AddressSanitizer with a small
+  `VM_GC_MIN_THRESHOLD` and `--gil-interval-us 20`) after changing threads or the
+  VM's collector.
+- **VM: a thread collects its own garbage while it runs (2026-12-31, the user's
+  request)**; it was kept until the thread ended, and `core::gc_collect()` did
+  nothing there. `vm_gc_collect_worker` (interpreter/vm.c), only with the
+  interpreter lock (`--no-gil`: as before):
+  - It frees only objects of its own list. Every object of another VM counts as in
+    use, garbage or not (`vm_gc_mark_all(root, sweeping)`; the root's collection
+    follows the same rule).
+  - It gives up, and is tried again after 4096 objects, when another VM is where its
+    values cannot be seen (`vm_gc_quiet`: in a run a builtin started, such as a sort
+    block). `VM.bi_top` is the end of the arguments a blocked builtin has popped into
+    C variables. New code that pops arguments and then blocks must set it.
+  - The next collection is due after as many objects as survived (at least 8192, or a
+    quarter of what survived in all threads). Never count other threads' garbage
+    there: each raised the limit of the others, without end. A socket counts as 64
+    objects (its buffers).
+  - `core::gc_collect()` collects in the calling thread and asks the others to at
+    their next safe point. `weaken()` alone does not collect in a thread; reading a
+    weak reference does, unless its target is on the thread's own stack.
+- **VM: a value handed to another thread or task is the value itself (2026-12-31)**:
+  channels, futures, `thread::join`, `async::all` / `map` / `select` and `thread::tls_*`
+  gave a copy, and DESTROY ran for both (a pooled database connection that had been
+  waited for was closed while in use). It travels as a `VMBox` (`vm_box_sv`), which
+  keeps the object alive; only in a program run from a file. A new builtin that
+  stores a value for another thread must set `g_box_mask` or call `vm_box_sv`.
+- **VM: programs that use eval under strada-interp (2026-12-31)** freed objects in use:
+  the collection of the VM inside marked objects of the one outside
+  (`g_cb_spans` is per root now), and a C block that made a VM left it active.
+- Tests: `vm_thread_garbage_collected`, `values_shared_between_threads`,
+  `vm_eval_collects_inside_block`, `t/thread_server_test/run.sh`.
 
 ### Stack Traces and Introspection
 

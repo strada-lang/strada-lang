@@ -274,6 +274,11 @@ int g_vm_dz_force = 1;
 int g_vm_dz_force = 0;
 #endif
 static VM *g_dz_vm = NULL;       /* the one VM that destroys at the last reference */
+/* values on their way between threads: see vm_box_sv */
+typedef struct VMBox { VMValue v; VM *root; struct VMBox *prev, *next; } VMBox;
+static VMBox *g_boxes = NULL;
+static pthread_mutex_t g_boxes_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_box_on = 0;
 static int g_dz_dead = 0;        /* a worker VM was created: the collector decides from now on */
 static int g_vm_created = 0;
 #define VM_DZ_TYPES ((1u << VM_OBJ_ARRAY) | (1u << VM_OBJ_HASH) | (1u << VM_OBJ_CLOSURE) | \
@@ -2229,7 +2234,9 @@ void vm_program_add_attr(VMProgram *prog, const char *cls, const char *name, con
 /* Collect when the live object count reaches this (twice the live count
  * above it). A 64K floor was tried: fewer collections, but more instructions
  * overall on the gc, oop and closures benchmarks (+13-32%), so it stays. */
-#define VM_GC_MIN_THRESHOLD 8192
+#ifndef VM_GC_MIN_THRESHOLD
+#define VM_GC_MIN_THRESHOLD 8192   /* a stress build can set a small one */
+#endif
 static inline size_t vm_gc_next_threshold(size_t live) {
     return live < VM_GC_MIN_THRESHOLD / 2 ? VM_GC_MIN_THRESHOLD : live * 2;
 }
@@ -2284,6 +2291,7 @@ static VM *vm_new_base(VMProgram *prog) {
 VM *vm_new(VMProgram *prog) {
     VM *vm = vm_new_base(prog);
     vm->globals = vm_hash_new(64);
+    vm->gc_safe = 0;   /* set while it waits (vm_worker_enter_safe) */
     return vm;
 }
 
@@ -2293,7 +2301,8 @@ static VM *vm_new_worker(VM *parent) {
     vm->is_worker_vm = 1;
 
     vm->gc_safe = 1;
-    vm->gc_threshold = SIZE_MAX;
+    vm->gc_own_threshold = strada_gil_enabled() ? VM_GC_MIN_THRESHOLD : SIZE_MAX;
+    vm->gc_threshold = vm->gc_own_threshold;
     vm->root_vm = root;
     if (root) {
         vm_retain(root);
@@ -2483,6 +2492,9 @@ static void vm_gc_mark_vm_roots(VM *tvm, VMObjHeader ***work, size_t *wlen, size
             vm_gc_mark_val(VM_MAKE_PTR(tvm->global_saves[i].hash), work, wlen, wcap);
         }
     }
+    /* the arguments of a builtin that is blocked: popped, still in their slots */
+    if (tvm->bi_top != SIZE_MAX && tvm->gc_safe)
+        for (size_t i = tvm->stack_top; i < tvm->bi_top; i++) vm_gc_mark_val(tvm->stack[i], work, wlen, wcap);
     vm_gc_mark_val(tvm->current_exception, work, wlen, wcap);
     vm_gc_mark_val(tvm->pending_exc, work, wlen, wcap);
     vm_gc_mark_val(tvm->default_fh, work, wlen, wcap);
@@ -2493,11 +2505,26 @@ static void vm_gc_mark_vm_roots(VM *tvm, VMObjHeader ***work, size_t *wlen, size
     }
 }
 
-static void vm_cb_spans_mark(VMObjHeader ***work, size_t *wlen, size_t *wcap);
-static void vm_gc_mark_all(VM *vm) {
+static void vm_cb_spans_mark(VM *root, VMObjHeader ***work, size_t *wlen, size_t *wcap);
+/* Everything reachable. sweeping: the VM whose objects are about to be freed.
+ * The objects of every other VM count as in use, garbage or not: that VM may
+ * hold them in C variables, and what they refer to must outlive them (a
+ * DESTROY of theirs may still look at it). */
+static void vm_gc_mark_all(VM *vm, VM *sweeping) {
     VMObjHeader **work = NULL;
     size_t wlen = 0, wcap = 0;
-    vm_cb_spans_mark(&work, &wlen, &wcap);
+    pthread_mutex_lock(&g_boxes_mutex);
+    for (VMBox *b = g_boxes; b; b = b->next) if (b->root == vm) vm_gc_mark_val(b->v, &work, &wlen, &wcap);
+    pthread_mutex_unlock(&g_boxes_mutex);
+    if (vm != sweeping)
+        for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) vm_gc_mark_val(VM_MAKE_PTR(o), &work, &wlen, &wcap);
+    for (VM *w = vm->workers_head; w; w = w->worker_next) {
+        if (w == sweeping) continue;
+        pthread_mutex_lock(&w->gc_mutex);
+        for (VMObjHeader *o = w->gc_objects; o; o = o->gc_next) vm_gc_mark_val(VM_MAKE_PTR(o), &work, &wlen, &wcap);
+        pthread_mutex_unlock(&w->gc_mutex);
+    }
+    vm_cb_spans_mark(vm, &work, &wlen, &wcap);
 
     vm_gc_mark_vm_roots(vm, &work, &wlen, &wcap);
     if (vm->globals) {
@@ -2844,6 +2871,9 @@ static inline size_t vm_dz_frame_base_of(VM *vm, size_t idx) {
  * (the running function moves values between its own slots freely), or 0
  * for "unknown"; always 0 for an object that has VM_DZ_OWNED. */
 static void vm_dz_un_push2(VM *vm, VMObjHeader *h, size_t home, size_t flo, size_t fev) {
+    /* off since a second VM exists: H may be an object of another thread,
+     * which frees it without a look at this list */
+    if (__builtin_expect(g_dz_dead, 0)) return;
     if (vm->dz_un_n >= vm->dz_un_cap) {
         vm->dz_un_cap = vm->dz_un_cap ? vm->dz_un_cap * 2 : 32;
         vm->dz_un = realloc(vm->dz_un, (size_t)vm->dz_un_cap * sizeof(VMDzEnt));
@@ -3256,6 +3286,7 @@ static void vm_dz_audit(VM *vm) {
     g_dz_aud = calloc(cap, sizeof(VMDzAud));
     g_dz_aud_cap = cap;
     g_dz_aud_runs++;
+    for (VMBox *b = g_boxes; b; b = b->next) vm_dz_aud_add(b->v, 0);
     for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) {
         if (o->d_flags & VM_DZ_GONE) continue;
         switch (o->obj_type) {
@@ -3431,7 +3462,7 @@ static void vm_dz_kill(VM *vm, VMObjHeader *h0, int *stk_marked, size_t blo) {
 #ifdef VM_DZ_VERIFY
         {
             pthread_mutex_lock(&vm->globals_mutex);
-            vm_gc_mark_all(vm);
+            vm_gc_mark_all(vm, vm);
             pthread_mutex_unlock(&vm->globals_mutex);
             int reach = h->gc_marked;
             for (VMObjHeader *o = vm->gc_objects; o; o = o->gc_next) o->gc_marked = 0;
@@ -3982,6 +4013,7 @@ static void vm_dz_track_new(VMObjHeader *h) {
 }
 
 void vm_dz_enable(VM *vm) {
+    if (vm && !vm->is_worker_vm && g_vm_created == 1) g_box_on = 1;   /* a program from a file */
     if (!vm || vm->is_worker_vm || g_dz_dead || g_dz_vm || !vm->program || !vm->program->dtor_mode) return;
     if (g_vm_created != 1) return;       /* only the first VM of the process: its objects are counted from birth */
     vm->dz_on = 1;
@@ -4041,7 +4073,13 @@ static void vm_worker_enter_active(VM *vm) {
 }
 
 static int vm_worker_enter_safe(VM *vm) {
-    if (!vm || !vm->is_worker_vm || !vm->root_vm) return 1;
+    if (vm && !vm->is_worker_vm) {
+        /* the main thread: only a worker that collects asks (vm_gc_others_quiet) */
+        if (vm->gc_safe) return 1;
+        __atomic_store_n(&vm->gc_safe, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (!vm || !vm->root_vm) return 1;
     if (__atomic_load_n(&vm->gc_safe, __ATOMIC_ACQUIRE)) return 1;
     VM *root = vm->root_vm;
     pthread_mutex_lock(&root->gc_wait_mutex);
@@ -4055,6 +4093,7 @@ static int vm_worker_enter_safe(VM *vm) {
 
 static void vm_worker_leave_safe(VM *vm, int prev_safe) {
     if (prev_safe) return;
+    if (!vm->is_worker_vm) { __atomic_store_n(&vm->gc_safe, 0, __ATOMIC_RELEASE); return; }
     vm_worker_enter_active(vm);
 }
 
@@ -4068,7 +4107,21 @@ static __attribute__((noinline)) void vm_gil_yield(VM *vm) {
     vm_worker_leave_safe(vm, prev_safe);
 }
 
-static int vm_gc_stw_begin(VM *vm) {
+/* Is every other VM where the collector sees all the values it holds? Not so
+ * inside a run that a builtin started (sort comparator, tie / overload
+ * handler): the builtin's C variables hold values then. */
+static int vm_gc_quiet(VM *o) {
+    return o->exec_base == o->dz_base && o->bi_top != SIZE_MAX;
+}
+static int vm_gc_others_quiet(VM *root, VM *self) {
+    if (self != root && (!__atomic_load_n(&root->gc_safe, __ATOMIC_ACQUIRE) || !vm_gc_quiet(root))) return 0;
+    for (VM *w = root->workers_head; w; w = w->worker_next)
+        if (w != self && !vm_gc_quiet(w)) return 0;
+    return 1;
+}
+
+/* self: the VM that collects (the root, or a worker its own objects) */
+static int vm_gc_stw_begin(VM *vm, VM *self) {
     pthread_mutex_lock(&vm->gc_wait_mutex);
     if (!vm->workers_head) {
         pthread_mutex_unlock(&vm->gc_wait_mutex);
@@ -4078,12 +4131,12 @@ static int vm_gc_stw_begin(VM *vm) {
     for (;;) {
         int all_safe = 1;
         for (VM *w = vm->workers_head; w; w = w->worker_next) {
-            if (!__atomic_load_n(&w->gc_safe, __ATOMIC_ACQUIRE)) {
+            if (w != self && !__atomic_load_n(&w->gc_safe, __ATOMIC_ACQUIRE)) {
                 __atomic_store_n(&w->gc_threshold, 0, __ATOMIC_RELEASE);
                 all_safe = 0;
             }
         }
-        if (all_safe) break;
+        if (all_safe && (!strada_gil_enabled() || vm_gc_others_quiet(vm, self))) break;
         if (strada_gil_enabled()) {
             /* With the interpreter lock on, this thread holds it and a worker
              * that is not safe is waiting for it (inside a runtime call that
@@ -4091,7 +4144,7 @@ static int vm_gc_stw_begin(VM *vm) {
              * lock is handed over, so waiting here would never end. Give the
              * collection up; it is retried after more allocation. */
             for (VM *w = vm->workers_head; w; w = w->worker_next)
-                __atomic_store_n(&w->gc_threshold, SIZE_MAX, __ATOMIC_RELEASE);
+                __atomic_store_n(&w->gc_threshold, w->gc_own_threshold, __ATOMIC_RELEASE);
             __atomic_store_n(&vm->gc_requested, 0, __ATOMIC_RELEASE);
             pthread_cond_broadcast(&vm->gc_start_cond);
             pthread_mutex_unlock(&vm->gc_wait_mutex);
@@ -4107,7 +4160,7 @@ static void vm_gc_stw_end(VM *vm, int was_stw) {
     if (was_stw <= 0) return;
     pthread_mutex_lock(&vm->gc_wait_mutex);
     for (VM *w = vm->workers_head; w; w = w->worker_next) {
-        __atomic_store_n(&w->gc_threshold, SIZE_MAX, __ATOMIC_RELEASE);
+        __atomic_store_n(&w->gc_threshold, w->gc_own_threshold, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&vm->gc_requested, 0, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&vm->gc_start_cond);
@@ -4117,7 +4170,7 @@ static void vm_gc_stw_end(VM *vm, int was_stw) {
 static void vm_gc_collect_ex(VM *vm, int propagate_try) {
     if (!vm || vm->is_worker_vm || !VM_GC_MAY_RUN(vm)) return;
 
-    int stw = vm_gc_stw_begin(vm);
+    int stw = vm_gc_stw_begin(vm, vm);
     if (stw < 0) {
         /* skipped (see vm_gc_stw_begin): try again after 4096 more objects,
          * and ask for the lock to change hands so the waiting worker runs */
@@ -4126,7 +4179,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
     }
     pthread_mutex_lock(&vm->gc_mutex);
     pthread_mutex_lock(&vm->globals_mutex);
-    vm_gc_mark_all(vm);
+    vm_gc_mark_all(vm, vm);
     vm_gc_clear_weakrefs(vm);
     VMFinalizerItem *fin = NULL;
     size_t fin_count = vm_collect_finalizer_items(vm, &fin, 1);
@@ -4137,7 +4190,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
         vm_gc_stw_end(vm, stw);
         vm_run_destroy_batch_ex(vm, fin, fin_count, propagate_try);
         free(fin);
-        stw = vm_gc_stw_begin(vm);
+        stw = vm_gc_stw_begin(vm, vm);
         if (stw < 0) {
             /* skipped after the finalizers ran: drop the marks and leave the
              * sweep to the next collection (finalized objects are flagged) */
@@ -4154,7 +4207,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
             o->gc_marked = 0;
         }
         vm_gc_reset_worker_marks(vm);
-        vm_gc_mark_all(vm);
+        vm_gc_mark_all(vm, vm);
         vm_gc_clear_weakrefs(vm);
         pthread_mutex_unlock(&vm->globals_mutex);
     }
@@ -4185,6 +4238,7 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
         vm_gc_free_one(vm, dead_list);
         dead_list = next;
     }
+    vm->gc_live = vm->gc_count;
     vm->gc_threshold = vm_gc_next_threshold(vm->gc_count);
     if (vm->gc_user_disabled) vm->gc_threshold = SIZE_MAX / 2;
     vm->gc_runs++;
@@ -4192,6 +4246,93 @@ static void vm_gc_collect_ex(VM *vm, int propagate_try) {
 
 void vm_gc_collect(VM *vm) {
     vm_gc_collect_ex(vm, 0);
+}
+
+/* A worker (thread or green task) frees its own garbage at one of its own
+ * safe points. It holds the interpreter lock, so nothing else runs; without
+ * the lock (--no-gil) its garbage waits for the end of the thread. Reached
+ * from any root, or from any object of another VM, counts as in use. */
+static void vm_gc_worker_later(VM *vm, size_t live) {
+    size_t t = vm->gc_user_disabled ? SIZE_MAX / 2 : live;
+    vm->gc_own_threshold = t;
+    __atomic_store_n(&vm->gc_threshold, t, __ATOMIC_RELEASE);
+}
+static __attribute__((noinline)) void vm_gc_collect_worker(VM *vm, int propagate_try) {
+    VM *root = vm->root_vm;
+    if (!root || !VM_GC_MAY_RUN(vm)) return;
+    if (!strada_gil_enabled()) { vm_gc_worker_later(vm, SIZE_MAX); return; }
+    VMFinalizerItem *fin = NULL;
+    size_t fin_count = 0, live = 0;
+    for (int pass = 0; ; pass++) {
+        int stw = vm_gc_stw_begin(root, vm);
+        if (stw < 0) { vm_gc_worker_later(vm, vm->gc_count + 4096); return; }
+        pthread_mutex_lock(&root->gc_mutex);
+        pthread_mutex_lock(&root->globals_mutex);
+        vm_gc_mark_all(root, vm);
+        vm_gc_clear_weakrefs(root);
+        if (pass == 0) fin_count = vm_collect_finalizer_items(vm, &fin, 1);
+        pthread_mutex_unlock(&root->globals_mutex);
+        VMObjHeader *dead = NULL;
+        if (pass > 0 || fin_count == 0) {
+            pthread_mutex_lock(&vm->gc_mutex);
+            VMObjHeader **pp = &vm->gc_objects;
+            while (*pp) {
+                VMObjHeader *hdr = *pp;
+                if (hdr->gc_marked || hdr->gc_immortal) {
+                    pp = &hdr->gc_next;
+                } else {
+                    *pp = hdr->gc_next;
+                    hdr->gc_next = dead;
+                    dead = hdr;
+                    vm->gc_count--;
+                    vm->gc_freed_total++;
+                }
+            }
+            pthread_mutex_unlock(&vm->gc_mutex);
+        }
+        for (VMObjHeader *o = root->gc_objects; o; o = o->gc_next) o->gc_marked = 0;
+        vm_gc_reset_worker_marks(root);
+        live = root->gc_live;
+        for (VM *w = root->workers_head; w; w = w->worker_next) if (w != vm) live += w->gc_live;
+        pthread_mutex_unlock(&root->gc_mutex);
+        vm_gc_stw_end(root, stw);
+        if (pass == 0 && fin_count > 0) {
+            vm_run_destroy_batch_ex(vm, fin, fin_count, propagate_try);
+            free(fin);
+            continue;
+        }
+        VM_STR_EPOCH_BUMP();
+        while (dead) {
+            VMObjHeader *next = dead->gc_next;
+            vm_gc_free_one(vm, dead);
+            dead = next;
+        }
+        break;
+    }
+    /* A collection looks at the objects of all threads: let this one's grow by
+     * a part of them first. Of those that are in use: counting the garbage of
+     * the others, each thread's garbage raised the limit of all others. */
+    vm->gc_live = vm->gc_count;
+    size_t own = vm_gc_next_threshold(vm->gc_live), all = vm->gc_live + live / 4;
+    vm_gc_worker_later(vm, own > all ? own : all);
+    vm->gc_runs++;
+}
+/* the checks "gc_count >= gc_threshold" */
+static void vm_gc_poll_collect(VM *vm) {
+    if (vm->is_worker_vm) vm_gc_collect_worker(vm, 0);
+    else vm_gc_collect(vm);
+}
+/* core::gc_collect(): this thread now, the others at their next safe point */
+static void vm_gc_collect_asked(VM *vm, int propagate_try) {
+    if (vm->is_worker_vm) vm_gc_collect_worker(vm, propagate_try);
+    else vm_gc_collect_ex(vm, propagate_try);
+    VM *root = vm->is_worker_vm ? vm->root_vm : vm;
+    if (!root || !strada_gil_enabled()) return;
+    pthread_mutex_lock(&root->gc_wait_mutex);
+    if (root != vm && !root->gc_user_disabled) root->gc_threshold = 0;
+    for (VM *w = root->workers_head; w; w = w->worker_next)
+        if (w != vm && !w->gc_user_disabled) { w->gc_own_threshold = 0; __atomic_store_n(&w->gc_threshold, 0, __ATOMIC_RELEASE); }
+    pthread_mutex_unlock(&root->gc_wait_mutex);
 }
 
 /* ===== Locals pool cleanup needed by vm_free ===== */
@@ -6062,6 +6203,103 @@ static int vm_prog_has_class(VMProgram *p, const char *cls) {
     return res;
 }
 
+/* Values that pass from one thread or green task to another (channels,
+ * futures, thread results, thread-local values) travel through the runtime,
+ * which only stores them and hands them back. They go as a box that names the
+ * VM's own object, so the receiver gets that object, as in compiled code; as a
+ * converted copy the object existed twice, and DESTROY of the one closed what
+ * the other still used. A box keeps its object alive (vm_gc_mark_all), and
+ * counts as a place that holds it for DESTROY at the last reference.
+ * Only in a program strada-interp runs from a file: nothing else than its own
+ * VMs reads the values there (lib/Eval's host is compiled code). */
+static __thread unsigned g_box_mask = 0;   /* how the next vm_c_call_N converts its arguments, 2 bits each */
+static __thread int g_box_next = 0;        /* the next vm_foreign_call: 1 boxes its result, 2 what it throws too */
+#define VM_BOX_VALUE 1u   /* the argument is handed on */
+#define VM_BOX_ITEMS 2u   /* the elements of the array are */
+#define VM_BOX_CODE  3u   /* a function another thread or task runs: its result is */
+
+static StradaValue *vm_box_nocall(void *raw, int argc, StradaValue **argv) {
+    (void)raw; (void)argc; (void)argv;
+    return strada_new_undef();
+}
+static void vm_box_free(void *raw) {
+    VMBox *b = (VMBox *)raw;
+    pthread_mutex_lock(&g_boxes_mutex);
+    if (b->prev) b->prev->next = b->next; else g_boxes = b->next;
+    if (b->next) b->next->prev = b->prev;
+    pthread_mutex_unlock(&g_boxes_mutex);
+    vm_dz_dec(b->v);
+    free(b);
+}
+static VM *vm_root_of(VM *vm) { return vm && vm->is_worker_vm ? vm->root_vm : vm; }
+static StradaValue *vm_box_sv(VMValue v) {
+    if (!g_box_on || !g_active_vm || !VM_IS_PTR(v)) return vm_to_sv(v);
+    switch (VM_PTR_TYPE(v)) {
+    case VM_OBJ_ARRAY: case VM_OBJ_HASH: case VM_OBJ_SREF: case VM_OBJ_CLOSURE: case VM_OBJ_FILEHANDLE: break;
+    default: return vm_to_sv(v);
+    }
+    VMBox *b = calloc(1, sizeof(VMBox));
+    if (!b) return vm_to_sv(v);
+    b->v = v;
+    b->root = vm_root_of(g_active_vm);
+    if (g_vm_dz) {
+        VMObjHeader *h = (VMObjHeader *)VM_TO_PTR(v);
+        if ((VM_DZ_TYPES >> h->obj_type) & 1) {
+            h->d_flags |= (h->d_flags & VM_DZ_OWNED) ? VM_DZ_MULTI : VM_DZ_OWNED;
+            if (h->d_own != VM_DZ_PINNED) h->d_own++;
+        }
+    }
+    pthread_mutex_lock(&g_boxes_mutex);
+    b->next = g_boxes;
+    if (g_boxes) g_boxes->prev = b;
+    g_boxes = b;
+    pthread_mutex_unlock(&g_boxes_mutex);
+    return strada_custom_closure_new(vm_box_nocall, vm_box_free, b);
+}
+
+/* a function that runs in another thread or task */
+typedef struct { StradaValue *fn; int mode; } VMBoxedCode;
+static StradaValue *vm_boxed_code_call(void *raw, int argc, StradaValue **argv) {
+    VMBoxedCode *c = (VMBoxedCode *)raw;
+    g_box_next = c->mode;   /* read by the vm_foreign_call this makes */
+    StradaValue *av = strada_new_array();
+    for (int i = 0; i < argc; i++) strada_array_push(av->value.av, argv[i]);
+    strada_cleanup_push(av);
+    StradaValue *r = strada_closure_call_array(c->fn, av);
+    strada_cleanup_pop_decref(av);
+    return r;
+}
+static void vm_boxed_code_free(void *raw) {
+    VMBoxedCode *c = (VMBoxedCode *)raw;
+    strada_decref(c->fn);
+    free(c);
+}
+static StradaValue *vm_box_code_sv(VMValue v, int mode) {
+    if (!g_box_on || !VM_IS_PTR(v) || VM_PTR_TYPE(v) != VM_OBJ_CLOSURE) return vm_to_sv(v);
+    VMBoxedCode *c = malloc(sizeof(VMBoxedCode));
+    c->fn = vm_to_sv(v);
+    c->mode = mode;
+    return strada_custom_closure_new(vm_boxed_code_call, vm_boxed_code_free, c);
+}
+static StradaValue *vm_box_items_sv(VMValue v) {
+    if (!g_box_on || !VM_IS_PTR(v) || VM_PTR_TYPE(v) != VM_OBJ_ARRAY || VM_AS_ARRAY(v)->tied_obj != VM_UNDEF_VAL) return vm_to_sv(v);
+    VMArray *a = VM_AS_ARRAY(v);
+    StradaValue *r = strada_new_array();
+    for (int i = 0; i < a->size; i++) strada_array_push_take(r->value.av, vm_box_sv(a->items[i]));
+    return r;
+}
+/* one of the values a box can hold */
+static int vm_box_plain(VMValue v) {
+    if (!g_box_on || !VM_IS_PTR(v)) return 0;
+    int t = VM_PTR_TYPE(v);
+    return t == VM_OBJ_ARRAY || t == VM_OBJ_HASH || t == VM_OBJ_SREF || t == VM_OBJ_CLOSURE || t == VM_OBJ_FILEHANDLE;
+}
+static StradaValue *vm_arg_sv(VMValue v, unsigned how) {
+    how &= 3;
+    if (__builtin_expect(how == 0, 1)) return vm_to_sv(v);
+    return how == VM_BOX_VALUE ? vm_box_sv(v) : how == VM_BOX_ITEMS ? vm_box_items_sv(v) : vm_box_code_sv(v, 2);
+}
+
 /* Convert VMValue to StradaValue* for passing to __C__ blocks / the host. */
 static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
     if (VM_IS_INT(v)) return strada_new_int(VM_INT_VAL(v));
@@ -6316,6 +6554,10 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
         return VM_MAKE_PTR(fh);
     }
     case STRADA_CLOSURE: {
+        if (g_box_on) {
+            VMBox *b = (VMBox *)strada_custom_closure_get_ctx(sv, vm_box_nocall);
+            if (b) return b->v;
+        }
         if (g_active_vm) {
             VMExportedClosureCtx *ectx = (VMExportedClosureCtx *)strada_custom_closure_get_ctx(sv, vm_exported_closure_call);
             if (ectx && ectx->vm == g_active_vm && ectx->vcl) {
@@ -6338,7 +6580,16 @@ static VMValue sv_to_vm_depth(StradaValue *sv, int depth) {
     vm_gc_init_hdr(&nsv->hdr, VM_OBJ_NATIVE_SV);
     nsv->sv = sv;
     vm_conv_put(&g_conv_s2v, sv, (uintptr_t)VM_MAKE_PTR(nsv));
-    if (sv->type == STRADA_SOCKET) vm_dz_track_handle(&nsv->hdr);
+    if (sv->type == STRADA_SOCKET) {
+        vm_dz_track_handle(&nsv->hdr);
+        /* a socket holds buffers (about 16 KB) that the count of objects does
+         * not show: where the collector frees it, collect sooner */
+        VM *avm = g_active_vm;
+        if (avm && (avm->is_worker_vm || g_dz_dead) && !avm->gc_user_disabled) {
+            if (avm->gc_threshold > 64) avm->gc_threshold -= 64;
+            avm->gc_own_threshold = avm->gc_threshold;
+        }
+    }
     return VM_MAKE_PTR(nsv);
 }
 
@@ -6850,10 +7101,21 @@ static void vm_stack_grow(VM *vm, size_t need) {
 
 /* Unwrap a weak reference slot; if its target is non-undef, run GC while keeping
  * raw + caller roots on the VM stack so dead targets clear deterministically. */
+/* Is V in a variable or temporary of this VM (or in a variable a closure has
+ * captured)? Then a collection would keep it: there is no need for one. */
+static int vm_on_stack(VM *vm, VMValue v) {
+    for (size_t i = vm->stack_top; i-- > 0; ) {
+        VMValue s = vm->stack[i];
+        if (s == v) return 1;
+        if (VM_IS_PTR(s) && VM_PTR_TYPE(s) == VM_OBJ_CELL && VM_AS_CELL(s)->val == v) return 1;
+    }
+    return 0;
+}
+
 static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots) {
     if (!VM_IS_PTR(raw) || VM_PTR_TYPE(raw) != VM_OBJ_WEAKREF) return raw;
     VMWeakRef *wr = VM_AS_WEAKREF(raw);
-    if (!VM_IS_UNDEF(wr->target) && vm && VM_GC_MAY_RUN(vm)) {
+    if (!VM_IS_UNDEF(wr->target) && vm && VM_GC_MAY_RUN(vm) && !vm_on_stack(vm, wr->target)) {
         size_t saved_sp = vm->stack_top;
         if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
         vm->stack[vm->stack_top++] = raw;
@@ -6861,7 +7123,14 @@ static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots
             if (vm->stack_top >= vm->stack_cap) vm_stack_grow(vm, vm->stack_top);
             vm->stack[vm->stack_top++] = roots[i];
         }
-        vm_gc_collect(vm);
+        /* another thread may be where a collection cannot look (a sort block
+         * running, say): let it go on, and try again */
+        for (int t = 0; t < 100; t++) {
+            uint64_t runs = vm->gc_runs;
+            vm_gc_poll_collect(vm);
+            if (vm->gc_runs != runs || !vm->program || g_vm_created < 2 || !strada_gil_enabled() || vm->has_pending_exc) break;
+            vm_gil_yield(vm);
+        }
         vm->stack_top = saved_sp;
     }
     /* the target was destroyed at its last reference (vm_dz_kill): gone,
@@ -7140,8 +7409,10 @@ static int vm_c_call_0(VM *vm, StradaValue *(*fn)(void), VMValue *out_val, VMVal
 __attribute__((noinline))
 static int vm_c_call_1(VM *vm, StradaValue *(*fn)(StradaValue*), VMValue a0, VMValue *out_val, VMValue *out_exc) {
     int cm = strada_cleanup_mark();
+    unsigned bm = g_box_mask;
+    g_box_mask = 0;
     int lm = strada_local_depth_get();
-    StradaValue *sv0 = vm_to_sv(a0);
+    StradaValue *sv0 = vm_arg_sv(a0, bm >> 0);
     strada_cleanup_push(sv0);
     vm->gc_pause++;
     volatile int _prev_safe = vm_worker_enter_safe(vm);
@@ -7168,10 +7439,12 @@ static int vm_c_call_1(VM *vm, StradaValue *(*fn)(StradaValue*), VMValue a0, VMV
 __attribute__((noinline))
 static int vm_c_call_2(VM *vm, StradaValue *(*fn)(StradaValue*, StradaValue*), VMValue a0, VMValue a1, VMValue *out_val, VMValue *out_exc) {
     int cm = strada_cleanup_mark();
+    unsigned bm = g_box_mask;
+    g_box_mask = 0;
     int lm = strada_local_depth_get();
-    StradaValue *sv0 = vm_to_sv(a0);
+    StradaValue *sv0 = vm_arg_sv(a0, bm >> 0);
     strada_cleanup_push(sv0);
-    StradaValue *sv1 = vm_to_sv(a1);
+    StradaValue *sv1 = vm_arg_sv(a1, bm >> 2);
     strada_cleanup_push(sv1);
     vm->gc_pause++;
     volatile int _prev_safe = vm_worker_enter_safe(vm);
@@ -7198,12 +7471,14 @@ static int vm_c_call_2(VM *vm, StradaValue *(*fn)(StradaValue*, StradaValue*), V
 __attribute__((noinline))
 static int vm_c_call_3(VM *vm, StradaValue *(*fn)(StradaValue*, StradaValue*, StradaValue*), VMValue a0, VMValue a1, VMValue a2, VMValue *out_val, VMValue *out_exc) {
     int cm = strada_cleanup_mark();
+    unsigned bm = g_box_mask;
+    g_box_mask = 0;
     int lm = strada_local_depth_get();
-    StradaValue *sv0 = vm_to_sv(a0);
+    StradaValue *sv0 = vm_arg_sv(a0, bm >> 0);
     strada_cleanup_push(sv0);
-    StradaValue *sv1 = vm_to_sv(a1);
+    StradaValue *sv1 = vm_arg_sv(a1, bm >> 2);
     strada_cleanup_push(sv1);
-    StradaValue *sv2 = vm_to_sv(a2);
+    StradaValue *sv2 = vm_arg_sv(a2, bm >> 4);
     strada_cleanup_push(sv2);
     vm->gc_pause++;
     volatile int _prev_safe = vm_worker_enter_safe(vm);
@@ -7969,6 +8244,8 @@ static StradaValue *vm_coro_worker_nocall(void *raw, int argc, StradaValue **arg
  * with host arguments; the result (or the thrown value) converts as a
  * scalar: a container comes back as a reference. */
 static StradaValue *vm_foreign_call(VM *vm, VMClosure *vcl, int func_idx, int argc, StradaValue **argv) {
+    int box = g_box_next;
+    g_box_next = 0;
     int hook = (vm_foreign_vm_call_hook && vm->eval_epoch != 0 && vm != g_active_vm) ? 1 : 0;
     if (hook) vm_foreign_vm_call_hook(vm, 0);
     int use_worker = !(!vm->is_worker_vm && pthread_equal(pthread_self(), vm->owner_thread));
@@ -8013,11 +8290,11 @@ static StradaValue *vm_foreign_call(VM *vm, VMClosure *vcl, int func_idx, int ar
         run_vm->has_pending_exc = 0;
         run_vm->pending_exc = VM_UNDEF_VAL;
         run_vm->gc_pause++;
-        out_sv = vm_value_to_sv_scalar(vexc);
+        out_sv = box == 2 && vm_box_plain(vexc) ? vm_box_sv(vexc) : vm_value_to_sv_scalar(vexc);
         run_vm->gc_pause--;
     } else {
         run_vm->gc_pause++;
-        out_sv = vm_value_to_sv_scalar(vres);
+        out_sv = box && vm_box_plain(vres) ? vm_box_sv(vres) : vm_value_to_sv_scalar(vres);
         run_vm->gc_pause--;
     }
     if (!use_worker && run_vm->gc_count >= run_vm->gc_threshold &&
@@ -8841,7 +9118,7 @@ static void vm_unwrap_container_weak_gc(VM *vm, VMValue cont, const VMValue *roo
             vm->stack[vm->stack_top++] = roots[i];
         }
     }
-    vm_gc_collect(vm);
+    vm_gc_poll_collect(vm);
     vm->stack_top = saved_sp;
 }
 
@@ -11045,6 +11322,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 /* trailing parameters the call omits are NULL, as the
                  * compiled backend passes them (e.g. localtime() = now) */
                 for (int i = 0; i < argc; i++) sa[i] = vm_to_sv(args[i]);
+                if (__builtin_expect(gb->fn == (void *)strada_tls_set && argc >= 2, 0)) { strada_decref(sa[1]); sa[1] = vm_box_sv(args[1]); }
                 int call_argc = gb->argc;
                 StradaValue *r = NULL;
                 vm->stack_top = sp;
@@ -11838,22 +12116,23 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             VMValue gres = VM_UNDEF_VAL;
             if (op == 0) {
                 vm->stack_top = sp;
-                vm_gc_collect(vm);
+                vm_gc_collect_asked(vm, 0);
                 strada_gc_collect();
                 stack = vm->stack; RELOAD();
             } else if (op == 1) {
                 vm->gc_user_disabled = 0;
                 vm->gc_threshold = vm_gc_next_threshold(vm->gc_count);
+                vm->gc_own_threshold = vm->gc_threshold;
                 strada_gc_set_enabled(1);
             } else if (op == 2) {
                 vm->gc_user_disabled = 1;
-                vm->gc_threshold = SIZE_MAX / 2;
+                vm->gc_own_threshold = vm->gc_threshold = SIZE_MAX / 2;
                 strada_gc_set_enabled(0);
             } else if (op == 3) {
                 int64_t n = argc >= 2 ? vm_to_int(args[1]) : 0;
                 if (n > 0) {
                     strada_gc_set_threshold((long)n);
-                    if (!vm->gc_user_disabled) vm->gc_threshold = (size_t)(n < 1024 ? 1024 : n);
+                    if (!vm->gc_user_disabled) vm->gc_own_threshold = vm->gc_threshold = (size_t)(n < 1024 ? 1024 : n);
                 }
             } else if (op == 4) {
                 gres = VM_MAKE_INT((int64_t)(vm->gc_runs + strada_gc_collections()));
@@ -12230,13 +12509,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             VMValue avr = VM_UNDEF_VAL;
             int ath = 0;
             vm->stack_top = sp;
-            int _aps = vm_worker_enter_safe(vm);
             switch (aop) {
             case 8: {
                 /* (closure, args array) -> future on the runtime pool */
                 VMAsyncCallCtx *c = calloc(1, sizeof(VMAsyncCallCtx));
-                c->fn = vm_to_sv(a0);
-                c->args = (an >= 2) ? vm_to_sv(a1) : strada_new_array();
+                c->fn = vm_box_code_sv(a0, 2);
+                c->args = (an >= 2) ? vm_box_items_sv(a1) : strada_new_array();
                 StradaValue *cl = strada_custom_closure_new(vm_async_call_cb, vm_async_call_free, c);
                 StradaValue *fut = strada_future_new(cl);   /* takes ownership of cl */
                 avr = fut ? sv_to_vm(fut) : VM_UNDEF_VAL;
@@ -12249,7 +12527,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 break;
             case 1: ath = vm_c_call_1(vm, strada_async_sleep, a0, &avr, &throw_exc); break;
             case 2: ath = vm_c_call_0(vm, strada_async_cancelled, &avr, &throw_exc); break;
-            case 3: ath = vm_c_call_3(vm, strada_async_map, a0, a1, a2, &avr, &throw_exc); break;
+            case 3: g_box_mask = VM_BOX_CODE | (VM_BOX_ITEMS << 2); ath = vm_c_call_3(vm, strada_async_map, a0, a1, a2, &avr, &throw_exc); break;
             case 4:
                 if (a0_future) strada_future_cancel(((VMNativeSV *)VM_TO_PTR(a0))->sv);
                 break;
@@ -12262,10 +12540,9 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             case 9: ath = vm_c_call_3(vm, strada_io_wait_async, a0, a1, a2, &avr, &throw_exc); break;
             case 10: ath = vm_c_call_1(vm, strada_resolve_async, a0, &avr, &throw_exc); break;
             case 11: strada_pool_init(an >= 1 ? (int)vm_to_int(a0) : 4); break;
-            case 12: strada_pool_shutdown(); break;
+            case 12: { int ps = vm_worker_enter_safe(vm); strada_pool_shutdown(); vm_worker_leave_safe(vm, ps); break; }
             default: break;
             }
-            vm_worker_leave_safe(vm, _aps);
             stack = vm->stack; RELOAD();
             if (ath) goto L_builtin_throw_exc;
             SP_PUSH(avr);
@@ -12280,9 +12557,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             VMValue cres = VM_UNDEF_VAL;
             int cth = 0;
             vm->stack_top = sp;
-            int _cps = vm_worker_enter_safe(vm);
             switch (cop) {
-            case 0: cth = vm_c_call_1(vm, strada_coro_create, c0, &cres, &throw_exc); break;
+            case 0: g_box_mask = VM_BOX_CODE; cth = vm_c_call_1(vm, strada_coro_create, c0, &cres, &throw_exc); break;
             case 1:
                 cth = vm_c_call_1(vm, strada_coro_resume, c0, &cres, &throw_exc);
                 g_active_vm = vm;   /* the task ran in its own VM; we are back */
@@ -12304,7 +12580,6 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             case 9: cth = vm_c_call_1(vm, strada_coro_free, c0, &cres, &throw_exc); break;
             default: break;
             }
-            vm_worker_leave_safe(vm, _cps);
             stack = vm->stack; RELOAD();
             if (cth) goto L_builtin_throw_exc;
             SP_PUSH(cres);
@@ -14918,7 +15193,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         case BUILTIN_CORE_TTYNAME: RT_CALL_1(strada_ttyname); break;
 
         /* === Async/threading === */
-        case BUILTIN_THREAD_CREATE: RT_CALL_1(strada_thread_create); break;
+        case BUILTIN_THREAD_CREATE: g_box_mask = VM_BOX_CODE; RT_CALL_1(strada_thread_create); break;
         case BUILTIN_THREAD_JOIN:   RT_CALL_1(strada_thread_join); break;
         case BUILTIN_THREAD_DETACH: RT_CALL_1(strada_thread_detach); break;
         case BUILTIN_THREAD_SELF:   RT_CALL_0(strada_thread_self); break;
@@ -14933,6 +15208,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             VMValue sres = VM_UNDEF_VAL;
             vm->stack_top = sp;
             int _ps = vm_worker_enter_safe(vm);
+            g_box_mask = VM_BOX_VALUE << 2;
             int sth = vm_c_call_2(vm, vm_channel_send_rt, args[0], argc >= 2 ? args[1] : VM_UNDEF_VAL, &sres, &throw_exc);
             vm_worker_leave_safe(vm, _ps);
             stack = vm->stack; RELOAD();
@@ -14943,7 +15219,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         case BUILTIN_ASYNC_RECV: RT_CALL_1(strada_channel_recv); break;
         case BUILTIN_ASYNC_TRY_SEND: {
             StradaValue *ch = vm_to_sv(args[0]);
-            StradaValue *val = vm_to_sv(args[1]);
+            StradaValue *val = vm_box_sv(args[1]);
             int r = strada_channel_try_send(ch, val);
             SP_PUSH(VM_MAKE_INT(r)); strada_decref(ch); strada_decref(val);
             break;
@@ -16735,7 +17011,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 
         case BUILTIN_CORE_GC_COLLECT: {
             vm->stack_top = sp;
-            vm_gc_collect_ex(vm, (vm->exc_top > 0) ? 1 : 0);
+            vm_gc_collect_asked(vm, (vm->exc_top > 0) ? 1 : 0);
             stack = vm->stack; RELOAD();
             if (__builtin_expect(vm->has_pending_exc, 0)) {
                 throw_exc = vm->pending_exc;
@@ -17673,10 +17949,9 @@ static __attribute__((noinline)) int vm_jit_poll_sig_and_gc(VM *vm) {
     if (__builtin_expect(__atomic_load_n(&strada_gil_drop_request, __ATOMIC_RELAXED), 0)) vm_gil_yield(vm);
     if (__builtin_expect(vm->is_worker_vm, 0)) {
         vm_worker_poll_gc(vm);
-        return vm_jit_poll_signals(vm);
     }
     if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
-        vm_gc_collect(vm);
+        vm_gc_poll_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
     return vm_jit_poll_signals(vm);
@@ -18809,7 +19084,10 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
     case OP_BUILTIN: {
         VMValue exc = VM_UNDEF_VAL;
         vm->stack_top = sp;
-        if (vm_exec_builtin(vm, di->a, di->flags, &exc)) {
+        vm->bi_top = sp;
+        int bi_threw = vm_exec_builtin(vm, di->a, di->flags, &exc);
+        vm->bi_top = 0;
+        if (bi_threw) {
             vm->pending_exc = exc;
             vm->has_pending_exc = 1;
             return VM_JIT_EXC;
@@ -19256,7 +19534,7 @@ static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
     if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
-        vm_gc_collect(vm);
+        vm_gc_poll_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
     return 0; /* continue returning in JIT */
@@ -19265,10 +19543,9 @@ static __attribute__((noinline)) int vm_jit_return_slow(VM *vm, VMValue res) {
 static __attribute__((noinline)) int vm_jit_return_gc_only(VM *vm) {
     if (__builtin_expect(vm->is_worker_vm, 0)) {
         vm_worker_poll_gc(vm);
-        return VM_JIT_OK;
     }
     if (vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm)) {
-        vm_gc_collect(vm);
+        vm_gc_poll_collect(vm);
         if (vm->has_pending_exc) return VM_JIT_EXC;
     }
     return VM_JIT_OK;
@@ -21570,7 +21847,7 @@ static VMValue vm_execute_call_full(VM *vm, int func_idx, VMClosure *closure, VM
 /* Call a bytecode function from C. When it is already JIT-compiled, push its
  * frame and run the JIT code directly; vm_execute_call_full (the whole
  * interpreter) takes over only if that code bails out or throws. */
-static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc) {
+static inline VMValue vm_execute_call_run(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc) {
 #ifdef VM_JIT
     VMChunk *chunk = &vm->program->funcs[func_idx];
     uint8_t *jc;
@@ -21620,6 +21897,16 @@ static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMVa
 #endif
     return vm_execute_call_full(vm, func_idx, closure, cargs, cargc, passed_argc, -1, NULL, 0, 0);
 }
+/* A run started from C. The builtin that starts it has its arguments in C
+ * variables, and the run overwrites their stack slots: from here until that
+ * builtin ends no other thread may collect while it waits (vm_gc_quiet). */
+static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMValue *cargs, int cargc, int passed_argc) {
+    size_t outer = vm->bi_top;
+    vm->bi_top = 0;
+    VMValue r = vm_execute_call_run(vm, func_idx, closure, cargs, cargc, passed_argc);
+    vm->bi_top = outer ? SIZE_MAX : 0;
+    return r;
+}
 
 /* ===== Running a __C__ block =====
  * The block works on StradaValue copies of the locals it names. Afterwards
@@ -21629,16 +21916,19 @@ static VMValue vm_execute_call_cl(VM *vm, int func_idx, VMClosure *closure, VMVa
  * references, handles). Rebuilding a container from the copies gave nested
  * objects a second life: the collector ran DESTROY on the first one, which
  * closed a database handle the program was still using. */
-typedef struct VMCbSpan { VMConvMap v2s; struct VMCbSpan *next; } VMCbSpan;
+typedef struct VMCbSpan { VMConvMap v2s; VM *root; struct VMCbSpan *next; } VMCbSpan;
 static VMCbSpan *g_cb_spans = NULL;
 static pthread_mutex_t g_cb_spans_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* The VM objects running blocks were given are written to when the block
- * ends: they stay alive even if other code dropped them meanwhile. */
-static void vm_cb_spans_mark(VMObjHeader ***work, size_t *wlen, size_t *wcap) {
+ * ends: they stay alive even if other code dropped them meanwhile. Only
+ * those of ROOT's program: a block may run a VM of its own (lib/Eval), whose
+ * collections would mark the objects of the VM outside and never unmark them;
+ * that one then skipped them, and freed what they refer to. */
+static void vm_cb_spans_mark(VM *root, VMObjHeader ***work, size_t *wlen, size_t *wcap) {
     pthread_mutex_lock(&g_cb_spans_mutex);
     for (VMCbSpan *sp = g_cb_spans; sp; sp = sp->next)
-        for (size_t i = 0; i < sp->v2s.cap; i++)
+        for (size_t i = sp->root == root ? 0 : sp->v2s.cap; i < sp->v2s.cap; i++)
             if (sp->v2s.t[i].k) vm_gc_mark_val(VM_MAKE_PTR((void *)sp->v2s.t[i].k), work, wlen, wcap);
     pthread_mutex_unlock(&g_cb_spans_mutex);
 }
@@ -21821,6 +22111,7 @@ static __attribute__((noinline)) int vm_run_cblock(VM *vm, VMCBlock *cb, size_t 
         VMCbSpan span;
         int cut = g_conv_cut, listed = g_conv_v2s.t != NULL;
         span.v2s = g_conv_v2s;
+        span.root = vm_root_of(vm);
         if (listed) {
             pthread_mutex_lock(&g_cb_spans_mutex);
             span.next = g_cb_spans;
@@ -21832,6 +22123,9 @@ static __attribute__((noinline)) int vm_run_cblock(VM *vm, VMCBlock *cb, size_t 
         StradaValue *ret = NULL;
         VMValue exc = VM_UNDEF_VAL;
         rc = vm_c_call_cblock(vm, cb->fn, sv, &exc, &ret) ? 1 : 0;
+        /* a block that made a VM of its own (lib/Eval) left that one active, and
+         * what is made below would go on its list of objects */
+        g_active_vm = vm;
         *out = exc;
         g_conv_v2s = span.v2s;
         memset(&g_conv_s2v, 0, sizeof(g_conv_s2v));
@@ -22122,7 +22416,7 @@ L_resume_frame_ready:;
         VM_WORKER_SAFEPOINT(sync_ip); \
         if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) { \
             frame->ip = (sync_ip); vm->stack_top = sp; \
-            vm_gc_collect(vm); \
+            vm_gc_poll_collect(vm); \
             stack = vm->stack; RELOAD(); \
         } \
     } while (0)
@@ -23425,7 +23719,7 @@ L_resume_frame_ready:;
             if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
                 frame->ip = target;
                 vm->stack_top = sp;
-                vm_gc_collect(vm);
+                vm_gc_poll_collect(vm);
                 stack = vm->stack;
                 RELOAD();
             }
@@ -23665,7 +23959,7 @@ L_resume_frame_ready:;
         }
         if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
             frame->ip = ip; vm->stack_top = sp;
-            vm_gc_collect(vm);
+            vm_gc_poll_collect(vm);
             stack = vm->stack; RELOAD();
         }
         VM_MAYBE_ENTER_JIT_CALLEE();
@@ -23716,7 +24010,7 @@ L_resume_frame_ready:;
         if (__builtin_expect(vm->gc_count >= vm->gc_threshold && VM_GC_MAY_RUN(vm), 0)) {
             frame->ip = ip;
             vm->stack_top = sp;
-            vm_gc_collect(vm);
+            vm_gc_poll_collect(vm);
             stack = vm->stack;
             RELOAD();
         }
@@ -26142,7 +26436,9 @@ L_resume_frame_ready:;
             frame->ip = ip; vm->stack_top = sp;
             int prev_c_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0);
             strada_set_call_context((int)mcall_ctx);
+            vm->bi_top = sp + (size_t)argc + 1;
             int c_threw = vm_c_call_method(vm, self_sv, method, packed_args, &nr, &throw_exc);
+            vm->bi_top = 0;
             strada_set_call_context(prev_c_ctx);
             if (c_threw) {
                 strada_decref(packed_args);
@@ -26318,7 +26614,9 @@ L_resume_frame_ready:;
                         for (int ai = argc - 1; ai >= 0; ai--) raw_args[ai + 1] = stack[--sp];
                         raw_args[0] = stack[--sp]; /* self */
                         frame->ip = ip; vm->stack_top = sp;
+                        vm->bi_top = sp + (size_t)total_argc;
                         VMValue ret = vm_invoke_native_entry(vm, ne, raw_args, total_argc, h);
+                        vm->bi_top = 0;
                         stack = vm->stack;
                         RELOAD();
                         if (raw_args != raw_buf) free(raw_args);
@@ -27237,7 +27535,9 @@ L_resume_frame_ready:;
             StradaValue *nr = NULL;
             int prev_c_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0);
             strada_set_call_context((int)clcall_ctx);
+            vm->bi_top = sp + (size_t)argc;
             int c_threw = vm_c_call_closure(vm, nsv->sv, packed, &nr, &throw_exc);
+            vm->bi_top = 0;
             strada_set_call_context(prev_c_ctx);
             if (c_threw) {
                 stack = vm->stack;
@@ -28118,7 +28418,11 @@ L_resume_frame_ready:;
         }
         if (glk) pthread_mutex_unlock(glk);
         if (has_tmp) vm_temp_free(&key_tmp);
-        if (did_weaken && VM_GC_MAY_RUN(vm)) {
+        /* (in a thread, a collection looks at the objects of all threads: too
+         * much for every weaken(). Reading a weak reference collects when it
+         * matters, vm_unwrap_weak_gc; a DESTROY waits for the thread's next
+         * collection.) */
+        if (did_weaken && !vm->is_worker_vm && VM_GC_MAY_RUN(vm)) {
             frame->ip = ip;
             vm->stack_top = sp;
             size_t saved_top = vm->stack_top;
@@ -28279,7 +28583,10 @@ L_resume_frame_ready:;
         uint16_t bid = di->a;
         uint8_t argc = di->flags;
         frame->ip = ip; vm->stack_top = sp;
-        if (__builtin_expect(vm_exec_builtin(vm, bid, argc, &throw_exc), 0)) {
+        vm->bi_top = sp;
+        int bi_threw = vm_exec_builtin(vm, bid, argc, &throw_exc);
+        vm->bi_top = 0;
+        if (__builtin_expect(bi_threw, 0)) {
             stack = vm->stack; RELOAD();
             goto L_vm_throw_exc;
         }
@@ -28304,7 +28611,9 @@ L_resume_frame_ready:;
         frame->ip = ip; vm->stack_top = sp;
         int prev_c_ctx = strada_wantarray() ? 1 : (strada_wanthash() ? 2 : 0);
         strada_set_call_context((int)ncall_ctx);
+        vm->bi_top = sp + (size_t)argc;
         VMValue ret = vm_invoke_native_entry(vm, ne, raw_args, argc, NULL);
+        vm->bi_top = 0;
         strada_set_call_context(prev_c_ctx);
         stack = vm->stack;
         RELOAD();

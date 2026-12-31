@@ -1,0 +1,35 @@
+# EXPECT: small small small | 40 of 40 | ok ok | 3000
+# The garbage of a thread is freed while the thread runs. In the VM it was
+# kept until the thread ended (core::gc_collect() did nothing there), so a
+# server of long-lived threads grew without end. What other threads can still
+# reach must survive: objects handed over through a shared array, held by a
+# closure, a weak reference, or a blocked call.
+package D; func new($c, $n) { return bless({ "n" => $n, "l" => [$n, "s" . $n] }, "D"); } func DESTROY($s) { async::atomic_add($main::dead, 1); }
+package main;
+our $dead; our @queue = (); our $lock; our %keep = ();
+func rss() int { my $t = core::slurp("/proc/self/status"); return $t =~ /VmRSS:\s+(\d+)/ ? int($1) : 0; }
+func churn(int $n, int $gc) int {
+    foreach my $i (1 .. $n) { my $h = { "a" => [$i, "x" . $i], "b" => "y" . $i }; $h->{"c"} = $h; if ($gc && $i % 5000 == 0) { core::gc_collect(); } }
+    return 1;
+}
+func main() int {
+    $dead = async::atomic(0); $lock = async::mutex(); my @o = ();
+    my $before = rss();
+    foreach my $gc (0, 1) { my $t = thread::create(func () { churn(150000, $gc); return rss(); }); push(@o, thread::join($t) - $before < 60000 ? "small" : "large"); }
+    my $u = thread::create(func () { foreach my $k (1 .. 30) { churn(4000, 0); core::usleep(100); } return rss(); });
+    while (core::gc_collections() < 0) { } core::gc_collect(); push(@o, thread::join($u) - $before < 60000 ? "small" : "large");
+    # objects made by one thread, used by others while it collects
+    my $done = async::atomic(0);
+    my $maker = thread::create(func () { foreach my $i (1 .. 40) { my $d = D->new($i); async::lock($lock); push(@queue, $d); $keep{$i} = func () { return $d->{"l"}[1]; }; async::unlock($lock); churn(700, $i % 10 == 0 ? 1 : 0); } async::atomic_store($done, 1); return 1; });
+    my $user = thread::create(func () { my $good = 0; my $seen = 0;
+        while ($seen < 40) { async::lock($lock); my $d = shift(@queue); async::unlock($lock); if (!defined($d)) { core::usleep(200); next; }
+            $seen++; churn(300, 0); $good++ if $d->{"l"}[0] == $d->{"n"} && $d->{"l"}[1] eq "s" . $d->{"n"}; } return $good; });
+    my $good = thread::join($user); thread::join($maker); push(@o, "|", $good . " of 40", "|");
+    my $n = 0; foreach my $k (1 .. 40) { $n++ if $keep{$k}->() eq "s" . $k; } push(@o, $n == 40 ? "ok" : "bad " . $n);
+    my $w = thread::create(func () { my $s = { "v" => "deep" }; my $r = $s; core::weaken($r); churn(30000, 1); my $a = $r->{"v"}; $s = undef; churn(10000, 1); return $a . (defined($r) ? " kept" : " gone"); });
+    my $res = thread::join($w); push(@o, $res eq "deep gone" ? "ok" : $res, "|");
+    async::atomic_store($dead, 0);
+    my $dt = thread::create(func () { foreach my $i (1 .. 3000) { my $d = D->new($i); } core::gc_collect(); core::gc_collect(); return async::atomic_load($dead); }); push(@o, thread::join($dt));
+    say(join(" ", @o));
+    return 0;
+}

@@ -1,10 +1,10 @@
 #!/bin/bash
-# t_data_services.sh: DBI and Nesso on Postgres, Redis, DBI::Pool, Jobs
+# t_data_services.sh: DBI and Nesso on Postgres, Redis, DBI::Pool, Jobs, a threaded server
 #
 # Each runner skips (and passes) what it needs and does not find, and counts
 # as one test.
 
-for sv_name in pg redis jobs; do
+for sv_name in pg redis jobs thread_server; do
     TOTAL=$((TOTAL + 1))
     sv_script="$SCRIPT_DIR/${sv_name}_test/run.sh"
     if [ ! -x "$sv_script" ]; then

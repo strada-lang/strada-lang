@@ -7,6 +7,12 @@
 Changes you may notice (details in docs/LANGUAGE_GUIDE.md, "How an
 expression is evaluated" and "Integers and floating point"):
 
+- **`strada-interp`: a thread's garbage is freed while the thread runs**
+  (2026-12-31), and `core::gc_collect()` works in threads. It was kept until the
+  thread ended, so a server of long-lived threads grew without end.
+- **`strada-interp`: values handed between threads are shared** (2026-12-31), as in
+  compiled programs: channels, futures, `thread::join`, `async::map`,
+  `thread::tls_set`. The receiver got a copy, and `DESTROY` ran for both.
 - **`($a[0], shift(@a))`** gives the removed element twice, as in Perl
   (2026-12-31); it gave the next element first. The same for `delete`, `pop`,
   `splice` and `unshift` beside an element of the container.

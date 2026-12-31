@@ -1,0 +1,21 @@
+# EXPECT: ok 8
+# Under strada-interp: an eval runs a VM of its own inside a C block of
+# lib/Eval. When that VM collected garbage it marked the objects of the VM
+# outside and never unmarked them; the next collection there freed what those
+# referred to, while it was in use.
+use lib "lib"; use Eval;
+package main;
+func main() int {
+    my $bad = 0;
+    foreach my $i (1 .. 8) {
+        Strada::Interpreter::eval("our %keep" . $i . " = (list => [1, 2, " . $i . "], h => { n => 'v" . $i . "' }); our \$cnt = " . $i . "; my \$n = 0; foreach my \$j (1 .. 12000) { my \$t = [\$j, 'x' . \$j]; \$n += scalar(@{\$t}); } \$n;");
+        core::gc_collect();
+        my @junk = map { { "k" => "w" . $_ } } (1 .. 3000);
+        foreach my $q (1 .. $i) {
+            my $r = Strada::Interpreter::eval("\$keep" . $q . "{h}{n} . \$keep" . $q . "{list}[2] . \$cnt;");
+            if ($r ne "v" . $q . $q . $i) { $bad++; }
+        }
+    }
+    say($bad ? "bad " . $bad : "ok 8");
+    return 0;
+}

@@ -1,0 +1,30 @@
+# EXPECT: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 | 0 | sent 0 got 0 gone 1 | 2
+# A value handed to another thread or task is the value itself, not a copy: in
+# the VM channels, futures, thread results, async::map and thread-local values
+# gave a copy, and DESTROY ran for both (a pooled database connection that had
+# gone through a channel was closed while it was in use).
+package O; func new($c, $n) { return bless({ "n" => $n }, "O"); } func DESTROY($s) { $main::dead++; }
+package main; our $dead = 0;
+async func same($x) { return $x; }
+func main() int {
+    my $c1 = async::channel(2); async::send($c1, O->new(0)); my $s0 = "sent " . $dead; my $g = async::recv($c1); $s0 .= " got " . $dead; $g = undef; core::gc_collect(); $s0 .= " gone " . $dead;
+    $dead = 0; my $o = O->new(1); my $ch = async::channel(4); my @r = ();
+    my $set = func ($x, $n) { push(@r, $o->{"n"}); $x->{"n"} = $n; };
+    async::send($ch, $o); $set->(async::recv($ch), 2);
+    async::send($ch, { "e" => $o }); $set->(async::recv($ch)->{"e"}, 3);
+    async::send($ch, [$o]); my @s = async::select([$ch], 1000); $set->($s[1][0], 4);
+    async::try_send($ch, $o); $set->(async::try_recv($ch), 5);
+    $set->(await same($o), 6);
+    my $sp = async::spawn(func () { return $o; }); $set->(await $sp, 7);
+    $set->(thread::join(thread::create(func () { return $o; })), 8);
+    $set->(async::all([same($o), same($o)])->[1], 9);
+    $set->(async::map(func ($x) { return $x; }, [$o])->[0], 10);
+    thread::tls_set("k", $o); $set->(thread::tls_get("k"), 11);
+    my $fe = async::spawn(func () { throw $o; }); try { my $z = await $fe; } catch ($e) { $set->($e, 12); }
+    my $f = func () { return 1; }; async::send($ch, $f); push(@r, async::recv($ch) == $f ? 12 : "copy"); 
+    my $v = 13; async::send($ch, \$v); ${async::recv($ch)}++; push(@r, 13, $v);
+    core::gc_collect(); push(@r, "|", $dead, "|", $s0, "|");
+    my $many = async::channel(4); async::send($many, O->new(1)); async::send($many, [O->new(2)]); $many = undef; core::gc_collect(); core::gc_collect(); push(@r, $dead);
+    say(join(" ", @r));
+    return 0;
+}
