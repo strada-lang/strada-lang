@@ -1270,8 +1270,20 @@ func sem_local_hides_func(scalar $ctx, str $name) int {
         my hash %cb_seen = ();
         $cf->{"__has_cblock"} = sem_has_cblock($cf->{"body"}, \%cb_seen);
     }
-    if (($cf->{"__has_cblock"} + 0) == 1) { return 0; }
+    if (($cf->{"__has_cblock"} + 0) == 1) {
+        sem_check_macro_name($ctx, $name, $ctx->{"cur_stmt_line"} + 0);
+        return 0;
+    }
     return 1;
+}
+
+# A name from the C headers in a function with a __C__ block: the variable
+# keeps its name there, which the C compiler rejects in the generated C.
+# (Not when the program takes the macro away with #undef.)
+func sem_check_macro_name(scalar $ctx, str $name, int $line) void {
+    if (c_name_is_macro($name) == 0) { return; }
+    if (index("" . $ctx->{"c_blocks_str"}, "#undef " . $name) >= 0) { return; }
+    semantic_error($ctx, "'" . $name . "' is also a name in the C headers, and a __C__ block can see this variable; rename the variable", $line);
 }
 
 func sem_local_named_in_c(scalar $ctx, str $name, scalar $init) int {
@@ -1463,6 +1475,9 @@ func register_globals(scalar $ctx, scalar $ast) void {
         if ($gvar_type == NODE_CONST_DECL()) { $gv_macros = 0; }
         if ($gvar_type != NODE_OUR_DECL() && sem_file_name_taken($ast, \%fnames, $name, $gv_macros) == 1) {
             $gvar->{"name"} = $name . "__fv";
+        } elsif ($gv_macros == 1 && $gvar_type != NODE_OUR_DECL()) {
+            # it keeps its name because a __C__ block has the word
+            sem_check_macro_name($ctx, $name, $line);
         }
         scope_add_var($scope, $name, $sigil, $var_type, $line);
         my scalar $ginfo = $root_vars->{$name};

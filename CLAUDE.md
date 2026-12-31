@@ -6327,7 +6327,10 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   - A variable, parameter or loop variable named like a macro or type of the C headers
     (`$SIGINT`, `$FILE`, `$unix`, `$st_mtime`: about 2,000 names) did not compile. Names in
     capitals, names in `_t` and a few more get another C name (`c_name_like_macro`),
-    except in a function with a `__C__` block. Test `variable_named_like_c_macro`.
+    except in a function with a `__C__` block. There a macro's name is a located error
+    (`c_name_is_macro`, a list made with gcc; not after `#undef NAME` in a block).
+    Tests `variable_named_like_c_macro`, `macro_name_beside_c_block`,
+    `macro_name_undefined_by_program`.
 
 ### Stack Traces and Introspection
 

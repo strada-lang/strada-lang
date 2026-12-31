@@ -1,0 +1,13 @@
+# COMPILE-ERROR: 8: error: 'SIGINT' is also a name in the C headers, and a __C__ block can see this variable; rename the variable
+# A variable keeps its name in a function with a __C__ block, and a macro's
+# name cannot be a C variable: the C compiler reported it, in the generated
+# C, and --check nothing. ($MAX_ITEMS and $FILE compile there.)
+func f(int $x) int {
+    my int $MAX_ITEMS = 3;
+    my scalar $FILE = 1;
+    my int $SIGINT = 3;
+    __C__ { int y = 1; (void)y; }
+    return $SIGINT + $MAX_ITEMS + $FILE;
+}
+
+func main() int { return f(1); }

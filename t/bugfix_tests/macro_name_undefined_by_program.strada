@@ -1,0 +1,21 @@
+# EXPECT: 9 4
+# Capitals beside a __C__ block are fine when no C header has the name, or
+# when the program takes the macro away.
+__C__ {
+#undef SIGINT
+}
+func f() int {
+    my int $SIGINT = 3;
+    my int $MAX_ITEMS = 6;
+    __C__ {
+        strada_decref(SIGINT);
+        SIGINT = strada_new_int(3);
+    }
+    return $SIGINT + $MAX_ITEMS;
+}
+
+func main() int {
+    my int $SIGUSR1 = 4;
+    say(f() . " " . $SIGUSR1);
+    return 0;
+}
