@@ -1,0 +1,67 @@
+# EXPECT: 1 2 3 3 4 | gone: 1 2 3 4 | alive | 6
+# VM-SKIP: the VM has no arena (values are garbage collected)
+# A closure made inside a request arena that was the last holder of a variable
+# from outside kept its value for ever: core::arena_end() dropped the captured
+# variable's cell and not what it held, so DESTROY never ran. (Numbers only: a
+# string made inside an arena must not be read after it.)
+package Res;
+our @gone = ();
+func new($c, $n) { return bless({ n => $n }, $c); }
+func hi($self) { return $self->{"n"}; }
+func DESTROY($self) void { push(@gone, $self->{"n"}); }
+func gone() array { return @gone; }
+package main;
+my @out;
+func one() void {
+    my $f;
+    {
+        my $o = Res->new(1);
+        my $peek = func () { return $o; };       # $o lives in a cell before the arena starts
+        core::arena_begin();
+        $f = func () { return $o->hi(); };
+        push(@out, $f->());
+    }
+    $f = undef;
+    core::arena_end();
+}
+func two() void {
+    my $keep = Res->new(2);
+    core::arena_begin();
+    { my $c = $keep; my $f = func () { return $c->hi(); }; push(@out, $f->()); }
+    core::arena_end();
+}
+func shared() void {
+    my $keep = Res->new(3);
+    core::arena_begin();
+    { my $c = $keep; my $f = func () { return $c->hi(); }; my $g = func () { return $c->hi(); };
+      push(@out, $f->()); push(@out, $g->()); }
+    core::arena_end();
+}
+func inside() void {
+    core::arena_begin();
+    { my $c = Res->new(4); my $f = func () { return $c->hi(); }; push(@out, $f->()); }
+    core::arena_end();
+}
+func still_held() scalar {
+    my $o = Res->new(5);
+    my $get = func () { return $o; };            # outlives the arena
+    core::arena_begin();
+    { my $f = func () { return $o->hi(); }; $f->(); }
+    core::arena_end();
+    return $get;
+}
+func main() int {
+    one(); two(); shared(); inside();
+    my @g = Res::gone();
+    my $get = still_held();
+    my $state = scalar(Res::gone()) == scalar(@g) ? "alive" : "destroyed early";
+    if ($get->()->{"n"} != 5) { $state = "lost"; }
+    my $n = 1;
+    for (my $i = 0; $i < 5; $i++) {              # nested arenas, a plain captured value
+        core::arena_begin(); core::arena_begin();
+        { my $f = func () { $n = $n + 1; }; $f->(); }
+        core::arena_end(); core::arena_end();
+    }
+    say(join(" ", splice(@out, 0)) . " | gone: " . join(" ", @g) . " | " . $state . " | " . $n);
+    return 0;
+}

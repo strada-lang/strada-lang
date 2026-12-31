@@ -15933,7 +15933,8 @@ static uint32_t pcre2_get_options(const char *flags) {
         if (strchr(flags, 'i')) options |= PCRE2_CASELESS;
         if (strchr(flags, 'm')) options |= PCRE2_MULTILINE;
         if (strchr(flags, 's')) options |= PCRE2_DOTALL;
-        if (strchr(flags, 'x')) options |= PCRE2_EXTENDED;
+        const char *x = strchr(flags, 'x');
+        if (x) options |= strchr(x + 1, 'x') ? PCRE2_EXTENDED | PCRE2_EXTENDED_MORE : PCRE2_EXTENDED;
     }
     return options;
 }
@@ -16632,7 +16633,7 @@ static int qr_whole_wrapper(const char *p, size_t len, size_t *in_off, size_t *i
         case 'i': o |= PCRE2_CASELESS; break;
         case 'm': o |= PCRE2_MULTILINE; break;
         case 's': o |= PCRE2_DOTALL; break;
-        case 'x': o |= PCRE2_EXTENDED; xmode = 1; break;
+        case 'x': o |= xmode ? PCRE2_EXTENDED_MORE : PCRE2_EXTENDED; xmode++; break;
         case 'n': o |= PCRE2_NO_AUTO_CAPTURE; break;
         default: return 0;
         }
@@ -16656,6 +16657,7 @@ static int qr_whole_wrapper(const char *p, size_t len, size_t *in_off, size_t *i
         if (c == '[') {
             in_class = 1;
             if (k + 1 < end && p[k + 1] == '^') k++;
+            if (xmode > 1 && k + 1 < end && (p[k + 1] == ' ' || p[k + 1] == '\t')) return 0;   /* ignored: "[ ]a]" */
             if (k + 1 < end && p[k + 1] == ']') k++;    /* a leading "]" is literal */
             continue;
         }
@@ -16717,7 +16719,8 @@ pcre2_code *strada_pcre2_compile_perl(const char *pattern, size_t pat_len, uint3
         uint32_t qopts = 0;
         if (pat_len >= 5 && pattern && pattern[0] == '(' && qr_whole_wrapper(pattern, pat_len, &qoff, &qlen, &qopts)) {
             /* (?^..) resets i m s x n to the flags it names */
-            options &= ~(uint32_t)(PCRE2_CASELESS | PCRE2_MULTILINE | PCRE2_DOTALL | PCRE2_EXTENDED | PCRE2_NO_AUTO_CAPTURE);
+            options &= ~(uint32_t)(PCRE2_CASELESS | PCRE2_MULTILINE | PCRE2_DOTALL | PCRE2_EXTENDED | PCRE2_EXTENDED_MORE
+                                   | PCRE2_NO_AUTO_CAPTURE);
             options |= qopts;
             pattern += qoff;
             pat_len = qlen;
@@ -16992,7 +16995,10 @@ char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf
     char fl[8];
     int nf = 0;
     for (const char *o = order; *o; o++) {
-        if (flags && strchr(flags, *o)) fl[nf++] = *o;
+        const char *f = flags ? strchr(flags, *o) : NULL;
+        if (!f) continue;
+        fl[nf++] = *o;
+        if (*o == 'x' && strchr(f + 1, 'x')) fl[nf++] = 'x';   /* /xx */
     }
     /* with x: a newline before the closing parenthesis when a comment runs to
      * the end of the pattern (Perl), so that it cannot swallow the ")" */
@@ -17958,7 +17964,7 @@ StradaValue* strada_regex_find_all(const char *str, const char *pattern, const c
             if (*f == 'i') opts |= PCRE2_CASELESS;
             else if (*f == 's') opts |= PCRE2_DOTALL;
             else if (*f == 'm') opts |= PCRE2_MULTILINE;
-            else if (*f == 'x') opts |= PCRE2_EXTENDED;
+            else if (*f == 'x') opts |= (opts & PCRE2_EXTENDED) ? PCRE2_EXTENDED_MORE : PCRE2_EXTENDED;
         }
     }
 
@@ -21327,15 +21333,7 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
                 if (cl->param_count == -4 && cl->func_ptr) {
                     strada_custom_closure_box_release((StradaCustomClosureBox *)cl->func_ptr);
                 }
-                if (cl->captures && cl->capture_count >= 0 && cl->capture_count < 10000) {
-                    for (int i = 0; i < cl->capture_count; i++) {
-                        StradaValue **cap = cl->captures[i];
-                        if (!cap || ((uintptr_t)cap & 0x7) != 0) continue;
-                        if (cl->capture_is_static && cl->capture_is_static[i]) continue;
-                        strada_cell_decref(cap);   /* free cell shell, not the captured value */
-                    }
-                }
-                closure_record_free(cl);
+                closure_record_free(cl);   /* the captures: arena_closure_kids */
             }
             break;
         case STRADA_FUTURE:
@@ -21427,6 +21425,19 @@ static inline __attribute__((always_inline)) void arena_kid(ArenaKids *k, Strada
     if (((uintptr_t)c & 1) || (uintptr_t)c - k->lo < k->span || c == k->undef) return;
     arena_kid_slow(k, c);
 }
+/* A closure's captured variables live in cells of their own, never in the
+ * arena. The closure's reference goes when the arena is gone; the last one
+ * releases the captured value too. */
+static __attribute__((noinline)) void arena_closure_kids(ArenaKids *k, StradaValue *sv) {
+    StradaClosure *cl = (StradaClosure *)sv->value.ptr;
+    if (!cl || STRADA_SV_IS_NONRC(sv) || !cl->captures || cl->capture_count >= 10000) return;
+    for (int i = 0; i < cl->capture_count; i++) {
+        StradaValue **cap = cl->captures[i];
+        if (!cap || ((uintptr_t)cap & 0x7) != 0) continue;
+        if (cl->capture_is_static && cl->capture_is_static[i]) continue;
+        arena_kid_slow(k, STRADA_CELL_SV_FROM_SLOT(cap));
+    }
+}
 static inline __attribute__((always_inline)) void arena_collect_kids(StradaValue *sv, ArenaKids *k) {
     if (sv->type == STRADA_ARRAY) {
         if (STRADA_SV_IS_NONRC(sv)) return;
@@ -21447,10 +21458,12 @@ static inline __attribute__((always_inline)) void arena_collect_kids(StradaValue
         if (((uintptr_t)c & 1) || (uintptr_t)c - k->lo < k->span) return;
         if (STRADA_SV_IS_NONRC(sv) || SV_IS_WEAK(sv) || (sv->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF))) return;
         arena_kid_slow(k, c);
+    } else if (sv->type == STRADA_CLOSURE) {
+        arena_closure_kids(k, sv);
     }
 }
 
-static void arena_end_impl(int release) {
+static void arena_end_impl(void) {
     StradaArena *a = cur_arena;
     if (!a) return;
     /* Keep cur_arena == a during backbone teardown so ARENA_OWNS() still claims
@@ -21484,10 +21497,8 @@ static void arena_end_impl(int release) {
     ArenaKids kids = { NULL, 0, 0, (uintptr_t)arena_pool, (uintptr_t)(arena_pool_cur - arena_pool), strada_undef_static() };
     if (!arena_pool) kids.span = 0;
     /* a pass of its own, before anything is torn down */
-    if (release) {
-        for (ArenaBlock *b = a->blocks; b; b = b->next)
-            for (size_t i = 0; i < b->used; i++) arena_collect_kids(&b->slots[i], &kids);
-    }
+    for (ArenaBlock *b = a->blocks; b; b = b->next)
+        for (size_t i = 0; i < b->used; i++) arena_collect_kids(&b->slots[i], &kids);
     for (ArenaBlock *b = a->blocks; b; b = b->next) {
         for (size_t i = 0; i < b->used; i++) {
             StradaValue *sv = &b->slots[i];
@@ -21523,8 +21534,8 @@ static void arena_end_impl(int release) {
  * values (2026-12-20, the user's decision: do it right, at about 12% on a
  * benchmark that is only arena teardown). arena_end_release is the name the
  * 2026-12-19 build gave the releasing form; it stays as an alias. */
-void strada_arena_end(void) { arena_end_impl(1); }
-void strada_arena_end_release(void) { arena_end_impl(1); }
+void strada_arena_end(void) { arena_end_impl(); }
+void strada_arena_end_release(void) { arena_end_impl(); }
 
 int strada_arena_active(void) { return cur_arena != NULL; }
 

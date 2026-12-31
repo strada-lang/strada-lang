@@ -1,0 +1,35 @@
+#!/usr/bin/env strada
+# Closures made inside a request arena: what they captured is released when the
+# arena ends (scalars, arrays, hashes, objects from outside, other closures).
+package Thing;
+our $gone = 0;
+func new($c, $n) { return bless({ n => $n, list => [1, "two" . $n] }, $c); }
+func n($self) { return $self->{"n"}; }
+func DESTROY($self) void { $gone = $gone + 1; }
+func gone() int { return $gone; }
+package main;
+func round(int $i) int {
+    my $sum = 0;
+    my $f;
+    {
+        my $o = Thing->new($i);
+        my $text = "text number " . $i;
+        my @a = ($i, "x" . $i);
+        my %h = (k => "v" . $i);
+        my $before = func () { return $o; };
+        core::arena_begin();
+        $f = func () { return $o->n() + length($text) + scalar(@a) + scalar(keys(%h)); };
+        my $g = func () { return $f->() + $before->()->n(); };
+        $sum = $sum + $f->() + $g->();
+    }
+    $f = undef;
+    core::arena_end();
+    return int($sum);
+}
+func main() int {
+    my $t = 0;
+    for (my $i = 0; $i < 200; $i++) { $t += round($i); }
+    if (Thing::gone() != 200) { say("FAIL: " . Thing::gone() . " of 200 destroyed"); return 1; }
+    say("ok " . $t);
+    return 0;
+}

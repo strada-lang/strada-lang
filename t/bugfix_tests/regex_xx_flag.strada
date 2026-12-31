@@ -1,0 +1,38 @@
+# EXPECT: 0 1 | 0 1 | a_b c | a_b c | 1 | 1 | 2 a b,c | 0 1 | 0 | a b|c | (?^xx:[a b]) (?^xx:[a b]) (?^mx:a) | 1 0 1 | 0 1
+# /xx also ignores unescaped spaces and tabs inside [...], as in Perl 5.26 and
+# later. The second x was dropped on every path: literal patterns, qr//,
+# patterns built from variables, s///, split and //g.
+func f($x) int { return $x ? 1 : 0; }
+func main() int {
+    my @o;
+    my $r = qr/[a b]/xx;
+    push(@o, f(" " =~ $r) . " " . f("b" =~ $r));
+    push(@o, f("\t" =~ /[a	b]/xx) . " " . f("b" =~ / [a b] /xx));
+    my $s = "a.b c";
+    $s =~ s/[ . ]/_/xxg;
+    push(@o, $s);
+    my $t = "a.b c";
+    my $cls = ".";
+    $t =~ s/[ ${cls} ]/_/xxg;
+    push(@o, $t);
+    my $n = 0;
+    my $g = "a b";
+    while ($g =~ /[ b ]/xxg) { $n++; }
+    push(@o, $n);
+    my @l = ("a b" =~ /([ b ])/xxg);
+    push(@o, scalar(@l));
+    my @p = split(/[ , ]/xx, "a b,c");
+    push(@o, scalar(@p) . " " . join(",", @p));
+    # inside another pattern the object keeps its own flags
+    push(@o, f(" " =~ /^${r}$/) . " " . f("a" =~ /^${r}$/));
+    my $var = "[a b]";
+    push(@o, f(" " =~ /${var}/xx));
+    push(@o, join("|", split(qr/[ , ]/xx, "a b,c")));
+    push(@o, $r . " " . qr/[a b]/xix =~ s/i//r . " " . qr/a/xm);
+    # one x keeps the space, an escaped space counts with two
+    push(@o, f(" " =~ /[a b]/x) . " " . f(" " =~ /[a b]/xx) . " " . f(" " =~ /[a\ b]/xx));
+    # a "]" behind an ignored space, and with other flags between the two x
+    push(@o, f(" " =~ /[a b]/xix) . " " . f("B" =~ /[a b]/xix));
+    say(join(" | ", @o));
+    return 0;
+}

@@ -219,6 +219,7 @@ TESTS=(
     "test_threads_cycles"
     "test_threads_gc_race"
     "test_arena"
+    "test_arena_closures"
     "test_gc_arena_api"
     "test_bless_idioms"
     "test_pkg_unqualified_call"

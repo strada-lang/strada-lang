@@ -2449,7 +2449,7 @@ still found by its text).
 
 ```strada
 my $word = qr/\b\w+\b/;
-my $num  = qr/\d+/i;                    # flags: i m s x n
+my $num  = qr/\d+/i;                    # flags: i m s x xx n
 my $both = qr/^${word}\s+${num}$/;      # objects go inside other patterns;
                                        # each keeps its own flags
 if ($line =~ $both) { ... }            # the whole pattern

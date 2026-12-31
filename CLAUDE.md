@@ -687,9 +687,10 @@ A bump allocator for request-scoped `StradaValue` structs. `core::arena_begin()`
   as an alias). Finding those references means looking at every element of
   every arena container: +12% instructions on bench_binary_trees, which is
   nothing but arena teardown; a program without an arena pays nothing. The
-  destructor pass needs the cycle collector compiled in. Closure captures
-  are not looked at. Test:
-  `t/bugfix_tests/arena_destroy_and_release.strada`.
+  destructor pass needs the cycle collector compiled in. What a closure
+  captured is given back too since 2026-12-31 (`arena_closure_kids`; a value
+  whose last holder was a closure made in the arena was lost). Tests:
+  `arena_destroy_and_release`, `arena_closure_captures`.
 - **Remaining caveats**: single-threaded scope only (fits a preforking worker). Don't *use* (read) an
   escaped arena value after `arena_end` — only cleanup of it is made safe.
 - Build `./configure --without-arena` to compile it out.
@@ -6441,6 +6442,12 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   (`g_cb_spans` is per root now), and a C block that made a VM left it active.
 - Tests: `vm_thread_garbage_collected`, `values_shared_between_threads`,
   `vm_eval_collects_inside_block`, `t/thread_server_test/run.sh`.
+
+- **`/xx` (2026-12-31)**: spaces and tabs inside `[...]` are ignored too, as in Perl; the
+  second x was dropped on every path. The flags are read in several places (runtime
+  `pcre2_get_options`, `qr_whole_wrapper`, `strada_qr_text`, `strada_regex_find_all`; VM
+  `add_pattern_const`, `compile_rx_dynamic_pattern`, `vm_subst_native`): a new flag goes in
+  all of them. Test `regex_xx_flag`.
 
 ### Stack Traces and Introspection
 

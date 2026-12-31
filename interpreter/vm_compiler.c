@@ -4317,7 +4317,8 @@ static int compile_rx_dynamic_pattern(CompCtx *ctx, StradaValue *owner, const ch
         if (strchr(flags, 'i')) mods[mi++] = 'i';
         if (strchr(flags, 's')) mods[mi++] = 's';
         if (strchr(flags, 'm')) mods[mi++] = 'm';
-        if (strchr(flags, 'x')) mods[mi++] = 'x';
+        const char *x = strchr(flags, 'x');
+        if (x) { mods[mi++] = 'x'; if (strchr(x + 1, 'x')) mods[mi++] = 'x'; }
     }
     mods[mi] = 0;
     char pre[16] = "";
@@ -4590,7 +4591,8 @@ static size_t add_pattern_const(CompCtx *ctx, const char *pattern, size_t pat_le
         if (strchr(flags, 'i')) mods[mi++] = 'i';
         if (strchr(flags, 's')) mods[mi++] = 's';
         if (strchr(flags, 'm')) mods[mi++] = 'm';
-        if (strchr(flags, 'x')) mods[mi++] = 'x';
+        const char *x = strchr(flags, 'x');
+        if (x) { mods[mi++] = 'x'; if (strchr(x + 1, 'x')) mods[mi++] = 'x'; }
     }
     if (mi == 0) return vm_chunk_add_str_const_len(ctx->chunk, pattern, pat_len);
     mods[mi] = 0;

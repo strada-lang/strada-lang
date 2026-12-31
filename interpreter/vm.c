@@ -5221,7 +5221,7 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
         if (*f == 'i') opts |= PCRE2_CASELESS;
         else if (*f == 'm') opts |= PCRE2_MULTILINE;
         else if (*f == 's') opts |= PCRE2_DOTALL;
-        else if (*f == 'x') opts |= PCRE2_EXTENDED;
+        else if (*f == 'x') opts |= (opts & PCRE2_EXTENDED) ? PCRE2_EXTENDED_MORE : PCRE2_EXTENDED;
         else return -1;
     }
 #endif
