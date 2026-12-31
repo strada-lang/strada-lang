@@ -9,6 +9,8 @@ expression is evaluated" and "Integers and floating point"):
 
 - **Compiled programs are faster** (2026-12-31): closures 23%, `$h{"name" . $i}`
   10 to 15%, JSON 12%, text handling 5 to 6%, exceptions 5% fewer instructions.
+- **Profile-guided builds** (2026-12-31): `strada --pgo-record DIR`, run the
+  program, `strada --pgo-use DIR`. 1 to 14% faster; needs gcc.
 - **Regular expressions run as machine code** (2026-12-31) once a pattern has
   been used 16 times, or at once on a long text: 3 to 7 times faster matching.
   `--no-regex-jit` builds a program without it.

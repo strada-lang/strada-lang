@@ -609,3 +609,13 @@ valgrind --leak-check=full ./myprogram
   end of a text. It does not use them, but valgrind reports "Conditional jump
   depends on uninitialised value(s)" in `ffcs` or in code without a name. To
   keep the machine code, use `--suppressions=t/leak_tests/pcre2_jit.supp`.
+
+## Building by a profile
+
+```bash
+strada -O2 --pgo-record prof app.strada    # records while it runs
+./app ...
+strada -O2 --pgo-use prof app.strada       # 1 to 14% faster, depending on the program
+```
+
+See `--pgo-record` in strada(1).

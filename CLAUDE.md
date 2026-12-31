@@ -6356,6 +6356,12 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     time (same djb2 value); `"name" . $i` as a key is written straight into the key buffer.
   - lib/JSON takes a string without escapes from the input (`jp_string`: text, and a buffer
     to free only when there was an escape).
+  - **Profile-guided builds**: `strada --pgo-record DIR prog`, a run, `strada --pgo-use DIR prog`
+    (driver only: `pgo_check`, `pgo_flags`, `pgo_runtime`, `pgo_exit_obj`; gcc, programs). Both
+    compile the runtime with the program's flags into DIR; the counts lie beside the objects. The
+    recording program also writes them when SIGTERM / SIGINT / SIGHUP stops it. Measured, each
+    trained on itself: closures -14% time, json -7%, interp and sort -1%; the application above
+    -8% CPU with the runtime alone. Test `t/pgo_test/run.sh`.
   - Tests: `string_sizes_reuse`, `closure_records`, `json_strings_from_input`, leak test
     `test_reused_blocks`.
 

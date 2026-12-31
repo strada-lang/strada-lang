@@ -186,6 +186,15 @@ Source files are *NAME*.strada, or *NAME*.sa for a program and *NAME*.sm for a m
 - **--exit-task-wait-ms** *N*
   How long the program waits at exit for thread-pool tasks that are still running (0 to 3600000, default 1000).
 
+- **--pgo-record** *DIR*, **--pgo-use** *DIR*
+  Build a program by a profile of itself, in three steps:
+
+      strada -O2 --pgo-record prof app.strada     # a slower program that records
+      ./app ...                                   # run it as it is really used
+      strada -O2 --pgo-use prof app.strada        # the fast one
+
+  gcc then arranges the program and the runtime for the paths that were taken. How much that gives depends on the program: 1 to 14% less time in our measurements. The profile is written when the program ends, or is stopped with SIGTERM, SIGINT or SIGHUP. Record again after larger changes: a function that changed since is built as usual. Both steps compile the runtime too, so they take longer than an ordinary build. Programs only (no libraries), and gcc only.
+
 - **--no-regex-jit**
   Match regular expressions without machine code. Without this option a pattern that is used 16 times, or on a text of 8 KB or more, is compiled to machine code, which matches several times faster. Use it on a system that does not let programs make code at run time, or to compare.
 

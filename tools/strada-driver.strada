@@ -59,6 +59,8 @@ our int $GIL_POLLS = 0;         # --gil-polls
 our int $HOLD_OPERANDS = 0;     # --hold-operands
 our int $RT_NO_GC = 0;          # --no-gc
 our int $RT_NO_REGEX_JIT = 0;   # --no-regex-jit
+our str $PGO_DIR = "";          # --pgo-record DIR / --pgo-use DIR
+our int $PGO_USE = 0;
 our int $RT_NO_POOL = 0;        # --no-pool
 our int $RT_DEBUG_BLESS = 0;    # --debug-bless
 our str $RT_EXIT_WAIT_MS = "";  # --exit-task-wait-ms N
@@ -614,6 +616,8 @@ func parse_args(array @av) void {
         elsif ($a eq "--check-cleanup=warn") { $CHECK_CLEANUP = 1; $CHECK_CLEANUP_WARN = 1; $i = $i + 1; }
         elsif ($a eq "--no-gc") { $RT_NO_GC = 1; $i = $i + 1; }
         elsif ($a eq "--no-regex-jit") { $RT_NO_REGEX_JIT = 1; $i = $i + 1; }
+        elsif ($a eq "--pgo-record") { $PGO_DIR = need_arg($i, $n, $a, @av); $PGO_USE = 0; $i = $i + 2; }
+        elsif ($a eq "--pgo-use") { $PGO_DIR = need_arg($i, $n, $a, @av); $PGO_USE = 1; $i = $i + 2; }
         elsif ($a eq "--no-pool") { $RT_NO_POOL = 1; $i = $i + 1; }
         elsif ($a eq "--debug-bless") { $RT_DEBUG_BLESS = 1; $i = $i + 1; }
         elsif ($a eq "--exit-task-wait-ms") { $RT_EXIT_WAIT_MS = need_arg($i, $n, $a, @av); $i = $i + 2; }
@@ -723,6 +727,8 @@ func usage() void {
     say("  --check-cleanup=warn  The same check, reporting without aborting");
     say("  --no-gc             The program starts with the cycle collector off");
     say("  --exit-task-wait-ms N  How long exit waits for running pool tasks (default 1000)");
+    say("  --pgo-record DIR    Build a program that records in DIR what it spends its time on");
+    say("  --pgo-use DIR       Build for speed by what was recorded in DIR (needs gcc)");
     say("  --no-regex-jit      Match regular expressions without compiling them to machine code");
     say("  --no-pool           Debug: no free-list pools (exact valgrind/ASan allocation sites)");
     say("  --debug-bless       Debug: trace bless and method dispatch to stderr");
@@ -1778,6 +1784,7 @@ func main() int {
         @CLEANUP = (@CLEANUP, $deps_file);
     }
 
+    pgo_check();
     info("Compiling " . $actual_input . " -> " . $cfile);
     $ACTIVE_SHARD_DIR = "";
     if ($SPLIT_MAIN == 1) {
@@ -2487,6 +2494,11 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
     } else {
         # Executable
         need_main($cfile, $POSITIONAL[0]);
+        if (length($PGO_DIR) > 0) {
+            if ($skip_runtime == 1) { error("--pgo-record and --pgo-use do not work with files that hold a runtime of their own"); }
+            my array @pf = pgo_flags();
+            @gcc_flags = (@gcc_flags, @pf);
+        }
         my str $rdynamic = "";
         my str $gcsec = $GC_SECTIONS_FLAG;
         my int $has_vm_obj = 0;
@@ -2551,6 +2563,12 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
             # Split compile/link for ccache.
             inject_c_defines($cfile);
             my str $genobj = scratch_path_obj($cfile);
+            if (length($PGO_DIR) > 0) {
+                # gcc finds a file's profile by the name of its object
+                $genobj = $PGO_DIR . "/program.o";
+                $link_rt = pgo_runtime(length($rdynamic) > 0 ? 1 : 0, @gcc_flags);
+                if ($PGO_USE == 0) { @extra_files = (@extra_files, pgo_exit_obj()); }
+            }
             my array @c1 = ();
             @c1 = (@c1, @CC);
             @c1 = (@c1, "-c");
@@ -2585,6 +2603,72 @@ func do_link(str $cfile, str $output, scalar $gcc_flags_ref, scalar $include_fla
 func strip_ext(str $p, str $ext) str {
     if (ew($p, $ext)) { return substr($p, 0, length($p) - length($ext)); }
     return $p;
+}
+
+# ---------------------------------------------------------------------------
+# Profile-guided builds: --pgo-record DIR, a run, --pgo-use DIR
+# ---------------------------------------------------------------------------
+# gcc counts how often each branch and call of the program and the runtime is
+# taken, and the second build lays the code out for those. Everything is in
+# DIR: the two objects, and beside each its counts (NAME.gcda), which gcc
+# finds by the object's path.
+
+func pgo_check() void {
+    if (length($PGO_DIR) == 0) { return; }
+    my str $opt = $PGO_USE == 1 ? "--pgo-use" : "--pgo-record";
+    if ($SHARED_LIB == 1 || $STATIC_LIB == 1 || $OBJECT_ONLY == 1 || $MODULE_ONLY_MODE == 1) { error($opt . " is for programs, not for libraries and module objects"); }
+    if ($TCC_MODE == 1 || $STATIC_LINK == 1 || $SPLIT_MAIN == 1) { error($opt . " does not work with --tcc, --static or --split-main"); }
+    if (cc_is_clang() == 1) { error($opt . " needs gcc; the C compiler here is clang"); }
+    if ($PGO_USE == 1) {
+        my int $have = 0;
+        my scalar $names = core::readdir($PGO_DIR);
+        if (defined($names)) { foreach my $f (@{$names}) { if (ew("" . $f, ".gcda")) { $have = 1; } } }
+        if ($have == 0) { error("no profile in " . $PGO_DIR . ": build with --pgo-record " . $PGO_DIR . ", run the program to its end, then use --pgo-use"); }
+    } else {
+        core::mkdir($PGO_DIR, 493);
+    }
+    my str $real = "" . core::realpath($PGO_DIR);
+    if (length($real) == 0 || !(-d $real)) { error("cannot make the directory " . $PGO_DIR); }
+    $PGO_DIR = $real;
+    core::setenv("CCACHE_DISABLE", "1");   # an object depends on the counts, not only on its source
+}
+
+func pgo_flags() array {
+    if ($PGO_USE == 1) {
+        # a function changed since the recording is built as usual
+        return ("-fprofile-use", "-fprofile-correction", "-Wno-missing-profile", "-Wno-coverage-mismatch");
+    }
+    return ("-fprofile-generate", "-fprofile-update=prefer-atomic");
+}
+
+# The runtime, compiled with the program's flags. A program that exports the
+# runtime (-rdynamic) gets native code, as runtime_native_obj explains.
+func pgo_runtime(int $native, array @gcc_flags) str {
+    my str $obj = $PGO_DIR . "/strada_runtime.o";
+    info("Compiling the runtime " . ($PGO_USE == 1 ? "by the profile" : "for recording"));
+    my array @fl = ();
+    foreach my $f (@gcc_flags) { if (!($native == 1 && sw("" . $f, "-flto"))) { push(@fl, $f); } }
+    my array @rf = runtime_feature_flags();
+    my array @cmd = (@CC, @fl, "-ffunction-sections", "-fdata-sections", @rf, "-c", $RUNTIME_SRC, "-I" . $RUNTIME_DIR, "-o", $obj);
+    if (run_argv(@cmd) != 0) { error("Failed to compile the runtime"); }
+    return $obj;
+}
+
+# gcc writes the counts when a program exits. A server is stopped by a
+# signal: the recording program writes them then, too.
+func pgo_exit_obj() str {
+    my str $src = $PGO_DIR . "/exit.c";
+    my str $obj = $PGO_DIR . "/exit.o";
+    core::spew($src, "#include <signal.h>\n"
+        . "extern void __gcov_dump(void);\n"
+        . "static void stop(int s) { __gcov_dump(); signal(s, SIG_DFL); raise(s); }\n"
+        . "__attribute__((constructor)) static void start(void) {\n"
+        . "    int all[] = { SIGTERM, SIGINT, SIGHUP };\n"
+        . "    for (int i = 0; i < 3; i++) if (signal(all[i], stop) == SIG_IGN) signal(all[i], SIG_IGN);\n"
+        . "}\n");
+    my array @cmd = (@CC, "-O1", "-c", $src, "-o", $obj);
+    if (run_argv(@cmd) != 0) { error("Failed to compile " . $src); }
+    return $obj;
 }
 
 func scratch_path_obj(str $cfile) str {
