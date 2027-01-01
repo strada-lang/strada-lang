@@ -7124,12 +7124,29 @@ static VMValue vm_unwrap_weak_gc(VM *vm, VMValue raw, VMValue *roots, int nroots
             vm->stack[vm->stack_top++] = roots[i];
         }
         /* another thread may be where a collection cannot look (a sort block
-         * running, say): let it go on, and try again */
-        for (int t = 0; t < 100; t++) {
+         * running, a DESTROY): let it go on, and try again. On a busy machine
+         * it may not get a processor for a while, so handing over the lock a
+         * number of times is not enough: wait for it. Not for ever (it may
+         * be blocked there), and after a wait that did not help only the
+         * short try, until a collection has run again. */
+        static __thread int gave_up = 0;
+        struct timespec t0 = {0, 0}, now;
+        for (int t = 0; ; t++) {
             uint64_t runs = vm->gc_runs;
             vm_gc_poll_collect(vm);
-            if (vm->gc_runs != runs || !vm->program || g_vm_created < 2 || !strada_gil_enabled() || vm->has_pending_exc) break;
-            vm_gil_yield(vm);
+            if (vm->gc_runs != runs) { gave_up = 0; break; }
+            if (!vm->program || g_vm_created < 2 || !strada_gil_enabled() || vm->has_pending_exc) break;
+            if (t < 100) { vm_gil_yield(vm); continue; }
+            if (gave_up || !vm_gc_quiet(vm)) break;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (t == 100) t0 = now;
+            else if ((now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000 > 2000) { gave_up = 1; break; }
+            int prev_safe = vm_worker_enter_safe(vm);
+            strada_gil_release();
+            struct timespec nap = {0, 200000};
+            nanosleep(&nap, NULL);
+            strada_gil_acquire();
+            vm_worker_leave_safe(vm, prev_safe);
         }
         vm->stack_top = saved_sp;
     }

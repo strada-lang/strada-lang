@@ -1,0 +1,41 @@
+# EXPECT: gone gone gone | alive | sorted 1,2,3 destroyed 1
+# Reading a weak reference in a program with threads, while another thread is
+# where the VM's collector has to wait for it (in a sort block, in a DESTROY):
+# the VM tried 100 times, in well under a millisecond, and then took a target
+# that was gone for alive. It waits for the other thread now.
+package Slow;
+func new($c) { return bless({ n => 1 }, $c); }
+func DESTROY($self) { core::usleep(60000); async::atomic_add($main::dead, 1); }
+
+package main;
+our $dead; our $in;
+
+func element() str {
+    my @el = ("p", "q"); my $w = \$el[0]; core::weaken($w); $el[0] = "r"; shift(@el);
+    return defined($w) ? "alive" : "gone";
+}
+func object() str {
+    my $o = { a => 1 }; my $w = $o; core::weaken($w); $o = undef;
+    return defined($w) ? "alive" : "gone";
+}
+func wait_for(int $n) void { while (async::atomic_load($in) < $n) { core::usleep(500); } }
+
+func main() int {
+    $dead = async::atomic(0); $in = async::atomic(0);
+    my $t = thread::create(func () {
+        my @s = sort { async::atomic_store($in, 1); core::usleep(40000); $a <=> $b } (3, 1, 2);
+        async::atomic_store($in, 2);
+        { my $slow = Slow->new(); }
+        return join(",", @s);
+    });
+    wait_for(1);
+    my $r1 = element();
+    my $live = { a => 1 }; my $wl = $live; core::weaken($wl);
+    my $r0 = defined($wl) ? "alive" : "gone";
+    wait_for(2);
+    my $r2 = element();
+    my $r3 = object();
+    my $s = thread::join($t); core::gc_collect();
+    say($r1 . " " . $r2 . " " . $r3 . " | " . $r0 . " | sorted " . $s . " destroyed " . async::atomic_load($dead));
+    return 0;
+}

@@ -6436,7 +6436,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     objects (its buffers).
   - `core::gc_collect()` collects in the calling thread and asks the others to at
     their next safe point. `weaken()` alone does not collect in a thread; reading a
-    weak reference does, unless its target is on the thread's own stack.
+    weak reference does, unless its target is on the thread's own stack. It waits for
+    a thread that is in a sort block or a DESTROY, 2 s at most (test
+    `vm_weak_read_waits_for_thread`; it took a dead target for alive after 100 tries).
 - **VM: a value handed to another thread or task is the value itself (2026-12-31)**:
   channels, futures, `thread::join`, `async::all` / `map` / `select` and `thread::tls_*`
   gave a copy, and DESTROY ran for both (a pooled database connection that had been
