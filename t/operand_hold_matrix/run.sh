@@ -11,7 +11,8 @@
 # `stradac --no-pool`, or the pools hide a freed value), generates the
 # programs, runs each one, and prints the cases that are not clean. A case is
 # clean when it exits 0 with no sanitizer report, or ends in the error for a
-# store into something that is no container. The six *_h_each_* cases
+# store into something that is no container. An output directory made here is
+# removed when no case fails. The six *_h_each_* cases
 # loop forever by construction (the handler refills the hash that `each`
 # walks) and are reported as RC124.
 #
@@ -102,8 +103,9 @@ alone=$(find "$OUT/cases" -name '*.alone' | wc -l)
 total=$(wc -l < "$OUT/results.txt")
 clean=$(grep -c " ok " "$OUT/results.txt")
 bad=$(grep -v " ok " "$OUT/results.txt" | grep -vc "_h_each_.* RC124")
-echo "matrix: $total cases, $clean clean, $bad failing (results: $OUT/results.txt)"
+echo "matrix: $total cases, $clean clean, $bad failing"
 grep -v " ok " "$OUT/results.txt" | grep -v "_h_each_.* RC124" | head -40
 want=$(wc -l < "$OUT/list.txt")
-[ "$total" = "$want" ] || { echo "matrix: $total results for $want cases"; exit 1; }
-[ "$bad" -eq 0 ]
+[ "$total" = "$want" ] || { echo "matrix: $total results for $want cases"; bad=1; }
+[ "$bad" -eq 0 ] || { echo "matrix: results kept in $OUT/results.txt"; exit 1; }
+[ -n "${1:-}" ] || rm -rf "$OUT"

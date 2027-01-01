@@ -9,7 +9,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${STRADA_ROOT:-$(cd "$HERE/../.." && pwd)}"
-W="${1:-$(mktemp -d)}"
+W="${1:-$(mktemp -d)}"     # one made here is removed after a pass
 JOBS="${MATRIX_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 PARTS="${MATRIX_PARTS:-12}"
 mkdir -p "$W"
@@ -49,4 +49,5 @@ for p in $programs; do
     done
 done
 echo "matrix: $total forms, $bad differ"
-[ "$bad" = 0 ]
+[ "$bad" = 0 ] || { echo "matrix: output kept in $W"; exit 1; }
+[ -n "${1:-}" ] || rm -rf "$W"
