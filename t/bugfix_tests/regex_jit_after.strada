@@ -1,0 +1,29 @@
+# EXPECT: 30 | 30 | core::regex_jit_after: the number of uses must be 1 or more x2 | 30
+# core::regex_jit_after(N): machine code for a pattern at its Nth use. The
+# answers stay the same, whenever it is called; a count below 1 is an error.
+func hits(int $n) int {
+    my int $k = 0;
+    my scalar $re = qr/^(k)(\d+)$/i;
+    for (my int $i = 0; $i < $n; $i++) {
+        my str $t = "K" . $i;
+        my str $u = $t;
+        $u =~ s/\d+/<$&>/;
+        if ($t =~ $re && $2 == $i && $t =~ /^K(\d+)$/ && $1 == $i && $u eq "K<" . $i . ">") { $k++; }
+    }
+    return $k;
+}
+func main() int {
+    my array @out = (hits(30));
+    core::regex_jit_after(1);
+    push(@out, hits(30));
+    my int $bad = 0;
+    my str $msg = "";
+    foreach my scalar $n (0, "x" . "y") {
+        try { core::regex_jit_after($n); } catch ($e) { $bad++; $msg = "" . $e; }
+    }
+    push(@out, $msg . " x" . $bad);
+    core::regex_jit_after(99999999999);
+    push(@out, hits(30));
+    say(join(" | ", @out));
+    return 0;
+}

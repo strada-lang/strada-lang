@@ -4690,6 +4690,7 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
     e->hash = h;
     e->opts = opts;
     e->compiled = re;
+    strada_rx_used(re, &e->uses);
     e->match_data = pcre2_match_data_create_from_pattern(re, NULL);
     *md_out = e->match_data;
     return re;

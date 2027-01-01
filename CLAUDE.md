@@ -6327,14 +6327,16 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   the VM; a loop of `$x eq "text"` -58% at `-O2`.
   - The bundled PCRE2 is built with its JIT (`JIT=0` in vendor/pcre2/Makefile leaves it
     out; about 200 KB per program that uses regexes). Both pattern caches count uses
-    (`strada_rx_used`): the 16th makes the machine code, and so does the first
+    (`strada_rx_used`): the 16th (`core::regex_jit_after(N)`: one number
+    for the process, 2027-01-01) makes the machine code, and so does the first
     match on a text of 8 KB or more. Compiling costs 2-8 us, so a pattern used once
     does not get it. Off on Apple processors, where nobody ran it
     (`-DSTRADA_RX_JIT_TRY_APPLE`).
   - Match only through `strada_rx_match` (runtime `rx_substitute` for
     substitutions), never `pcre2_match`: a match that needs more than the 32 KB of
     stack such code has gets a stack of its own there (up to 16 MB per thread), then
-    the interpreter. A new pattern cache must call `strada_rx_used`.
+    the interpreter. A new pattern cache must call `strada_rx_used`
+    for every use, the first included.
   - The step limit counts fewer steps in machine code, so a pattern near the limit can
     succeed after its 16th use where it gave up before.
   - `eq` / `ne` / `switch` cases with a literal: `strada_str_eq_litn(V, "text", LEN)`

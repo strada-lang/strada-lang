@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`core::regex_jit_after(N)`**: a pattern gets machine code at its `N`th use
+  in a thread; 1 means at the first. The default is 16, now counted exactly
+  (it was the 17th use).
+
 ## 0.9.0 (2027-01-01)
 
 The first release with a number; it holds everything below.

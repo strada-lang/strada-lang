@@ -159,6 +159,45 @@ if [ -r /proc/self/maps ]; then
         check "VM default: machine code"           "21225 yes" "$("$INTERP" --no-jit rx.strada)"
         check "VM --no-regex-jit"                  "21225 no"  "$("$INTERP" --no-jit --no-regex-jit rx.strada)"
     fi
+    # core::regex_jit_after(N): machine code seen after USES matches of a short text
+    cat > rxa.strada <<'SRC'
+func code() str {
+    foreach my $l (split("\n", core::slurp("/proc/self/maps"))) {
+        my array @f = split(" ", $l);
+        if (index($f[1] // "", "wx") >= 0) { return "yes"; }
+    }
+    return "no";
+}
+func uses(int $n, scalar $re) int {
+    my int $k = 0;
+    for (my int $i = 0; $i < $n; $i++) { if (("key" . $i) =~ /^(\w+?)(\d+)$/) { $k++; } if (defined($re) && "a1" =~ $re) { $k++; } }
+    return $k;
+}
+func main() int {
+    my array @r = ();
+    core::regex_jit_after(1000);
+    uses(50, undef); push(@r, code());                # not yet
+    core::regex_jit_after(CNT);
+    uses(USES, undef); push(@r, code());
+    say(join(" ", @r));
+    return 0;
+}
+SRC
+    for how in "60 9 no no" "60 10 no yes" "5 1 no yes"; do       # CNT USES, then what it says
+        set -- $how
+        sed "s/CNT/$1/; s/USES/$2/" rxa.strada > rxa1.strada
+        "$STRADA" -O0 -o rxa1 rxa1.strada || { echo "FAIL: regex_jit_after build"; exit 1; }
+        check "regex_jit_after($1), 50 + $2 uses"   "$3 $4" "$(./rxa1)"
+        [ -x "$INTERP" ] && check "VM regex_jit_after($1), 50 + $2 uses" "$3 $4" "$("$INTERP" --no-jit rxa1.strada)"
+    done
+    # from the first use; a literal, and a regex object
+    for body in '"ab" =~ /^a(.)$/' '"ab" =~ $re'; do
+        printf 'func main() int { core::regex_jit_after(1); my $re = qr/^a(.)$/; if (%s) { print($1); } my $c = "no"; foreach my $l (split("\\n", core::slurp("/proc/self/maps"))) { if (index($l, "wx") >= 0 && index($l, "wx") < 60) { $c = "yes"; } } say(" " . $c); return 0; }\n' "$body" > rxb.strada
+        "$STRADA" -O0 -o rxb rxb.strada && "$STRADA" -O0 --no-regex-jit -o rxb_off rxb.strada || { echo "FAIL: regex_jit_after(1) build"; exit 1; }
+        check "regex_jit_after(1): $body"          "b yes" "$(./rxb)"
+        check "regex_jit_after(1), --no-regex-jit" "b no"  "$(./rxb_off)"
+        [ -x "$INTERP" ] && check "VM regex_jit_after(1): $body" "b yes" "$("$INTERP" --no-jit rxb.strada)"
+    done
 fi
 
 # ---- cleanup check: abort or warn is chosen at build time ----

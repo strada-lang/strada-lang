@@ -600,6 +600,7 @@ func get_builtins() scalar {
     $b{"sys::signal"} = 1;
     $b{"sys::sleep"} = 1;
     $b{"sys::usleep"} = 1;
+    $b{"sys::regex_jit_after"} = 1;
     $b{"sys::nanosleep"} = 1;
     $b{"sys::setprocname"} = 1;
     $b{"sys::getprocname"} = 1;

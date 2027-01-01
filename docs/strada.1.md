@@ -196,7 +196,7 @@ Source files are *NAME*.strada, or *NAME*.sa for a program and *NAME*.sm for a m
   gcc then arranges the program and the runtime for the paths that were taken. How much that gives depends on the program: 1 to 14% less time in our measurements. The profile is written when the program ends, or is stopped with SIGTERM, SIGINT or SIGHUP. Record again after larger changes: a function that changed since is built as usual. Both steps compile the runtime too, so they take longer than an ordinary build. Programs only (no libraries), and gcc only.
 
 - **--no-regex-jit**
-  Match regular expressions without machine code. Without this option a pattern that is used 16 times, or on a text of 8 KB or more, is compiled to machine code, which matches several times faster. Use it on a system that does not let programs make code at run time, or to compare.
+  Match regular expressions without machine code. Without this option a pattern that is used 16 times, or on a text of 8 KB or more, is compiled to machine code, which matches several times faster. Use it on a system that does not let programs make code at run time, or to compare. `core::regex_jit_after(1)` in a program makes that code at a pattern's first use.
 
 - **--no-pool**
   Debugging: turn off the runtime's free-list pools, so valgrind and AddressSanitizer report each block at the call that allocated it. Slower.

@@ -5315,7 +5315,7 @@ func builtin_max_args(str $name) int {
     }
     elsif ($n == 20) {
         if (index(" async::pool_shutdown sys::exception_trace sys::memprof_disable sys::term_enable_raw ", $k) >= 0) { return 1; }
-        if (index(" async::mutex_destroy strada_file_mtime_ns sys::dl_call_version thread::cond_destroy thread::mutex_unlock ", $k) >= 0) { return 2; }
+        if (index(" async::mutex_destroy strada_file_mtime_ns sys::dl_call_version sys::regex_jit_after thread::cond_destroy thread::mutex_unlock ", $k) >= 0) { return 2; }
         if (index(" sys::dl_call_void_sv sys::socket_try_recv sys::socket_try_send ", $k) >= 0) { return 3; }
         if (index(" sys::cstruct_get_int sys::cstruct_get_num sys::cstruct_get_str ", $k) >= 0) { return 4; }
         if (index(" sys::cstruct_set_int sys::cstruct_set_num sys::cstruct_set_str ", $k) >= 0) { return 5; }

@@ -3611,6 +3611,12 @@ func gen_builtin_g3(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
 
+        if ($name eq "sys::regex_jit_after") {
+            my scalar $rjargs = $expr->{"args"};
+            gen_call_with_arg_cleanup($cg, "strada_regex_jit_after", $rjargs, 1);
+            return 1;
+        }
+
         if ($name eq "sys::usleep") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_usleep", $args, 1);

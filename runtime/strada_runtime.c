@@ -195,6 +195,16 @@ static void ss_init_singletons(void);
 static int strada_no_pool = 0;
 static int rx_no_jit = 0;
 void strada_set_no_regex_jit(int on) { rx_no_jit = on ? 1 : 0; }
+
+/* core::regex_jit_after(N): a pattern gets machine code at its Nth use in a
+ * thread. For the whole process; --no-regex-jit still leaves it out. */
+uint32_t strada_rx_jit_uses = 16;            /* STRADA_RX_JIT_USES */
+StradaValue* strada_regex_jit_after(StradaValue *uses) {
+    int64_t n = uses ? strada_to_int(uses) : 0;
+    if (n < 1) strada_throw("core::regex_jit_after: the number of uses must be 1 or more");
+    __atomic_store_n(&strada_rx_jit_uses, n > 1000000000 ? 1000000000u : (uint32_t)n, __ATOMIC_RELAXED);
+    return strada_new_undef();
+}
 void strada_set_no_pool(int on) { strada_no_pool = on ? 1 : 0; }
 __attribute__((constructor)) static void strada_no_pool_init(void) {
     ss_init_singletons();
@@ -16488,7 +16498,7 @@ typedef struct {
 /* ===== PCRE2's JIT =====
  * Machine code for a pattern matches 3 to 7 times faster and costs a few
  * microseconds to make, so a cached pattern gets it when it is used for the
- * STRADA_RX_JIT_USES'th time, or at once for one operation over a long text.
+ * 16th time (core::regex_jit_after), or at once for one operation over a long text.
  * pcre2_match uses the code by itself. When it cannot be made (a PCRE2 built
  * without it, no executable memory) the interpreter goes on matching.
  * Not on Apple processors, where nobody has run it: -DSTRADA_RX_JIT_TRY_APPLE. */
@@ -16609,6 +16619,7 @@ static pcre2_code *regex_cache_insert_len(const char *pattern, size_t pat_len, u
     e->options = options;
     e->compiled = compiled;
     e->uses = 0;
+    strada_rx_used(compiled, &e->uses);
     e->last_used = ++regex_cache_counter;
     return compiled;
 }
@@ -16836,7 +16847,8 @@ static pcre2_code *qr_code_for(StradaValue *sv) {
         PCRE2_SIZE erroffset = 0;
         q->re[u] = strada_pcre2_compile_perl(q->text, q->len, u ? (PCRE2_UTF | PCRE2_UCP) : 0, &errcode, &erroffset);
         q->uses[u] = 0;
-    } else strada_rx_used(q->re[u], &q->uses[u]);
+    }
+    if (q->re[u]) strada_rx_used(q->re[u], &q->uses[u]);
     return q->re[u];
 }
 

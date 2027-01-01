@@ -9999,6 +9999,7 @@ func build_owned_call_builtins() scalar {
     $owned_set{"sys::tmpfile"} = 1;
     $owned_set{"sys::sleep"} = 1;
     $owned_set{"sys::usleep"} = 1;
+    $owned_set{"sys::regex_jit_after"} = 1;
     $owned_set{"sys::qx"} = 1;
     $owned_set{"sys::truncate"} = 1;
     $owned_set{"sys::ftruncate"} = 1;

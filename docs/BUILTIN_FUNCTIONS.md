@@ -683,6 +683,7 @@ A mistake in a template is an error with Perl's message (`Invalid type 'y' in pa
 |---|---|---|
 | `core::gc_collect()` | `→ void` | Run the cycle collector now. |
 | `core::gc_enable()` / `core::gc_disable()` | `→ void` | Turn automatic cycle collection on / off. |
+| `core::regex_jit_after(n)` | `int → void` | A pattern gets machine code at its `n`th use in a thread (default 16); 1: at the first. `n` below 1 is an error. For the whole program, both backends; no effect with `--no-regex-jit`. |
 | `core::gc_threshold(n)` | `int → void` | Candidate count that triggers a collection (default 10000; adapts upward while collections free nothing). |
 | `core::gc_collections()` / `core::gc_freed()` | `→ int` | Collections run / values freed so far. |
 | `core::arena_begin()` | `→ void` | Start a request arena: values allocated until `arena_end` are bump-allocated. Single-threaded scopes only. |
