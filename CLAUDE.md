@@ -35,7 +35,7 @@ Strada is a strongly-typed programming language inspired by Perl. It compiles to
 Before every push, with nothing skipped (no `--cached`, no `QUICK`). It copies
 the files as they are now (new ones too) to `~/.cache/strada/gate/tree`
 (`GATE_DIR`), builds there and runs every step, so work can go on in this tree.
-About 17 minutes on 16 cores; one gate at a time. Results:
+About 11 minutes on 16 cores; one gate at a time. Results:
 `~/.cache/strada/gate/log/sum`, one log per step. It ends with `GATE PASSED` or
 `GATE FAILED` (exit 1).
 
@@ -613,6 +613,11 @@ run WITHOUT it before pushing.
 - A suite file with a line `# PARTS: N` (`t_bugfixes.sh`, `t_core.sh`) runs as
   N jobs that share out its tests; the `test_*` helpers ask `suite_turn`, and a
   test written out in such a file must ask too.
+- `late` and `order` spread their cases over several programs (`MATRIX_PARTS`),
+  built and run side by side (`t/matrix_jobs.sh`): one program with all typed
+  forms took 111 s to compile, longer than everything else together. Two
+  builds of one source at a time must differ in their `-O` level: the driver's
+  scratch files are not named after the C compiler.
 - Two tests that can run together must not share a `/tmp` name or a port. The
   two modes of one interpreter test or example do share theirs: the runs with
   and without `--no-jit` stay one after the other.

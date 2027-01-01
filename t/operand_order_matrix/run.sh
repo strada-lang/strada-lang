@@ -3,40 +3,47 @@
 # compiled with gcc at -O0 and -O2 (gcc runs C call arguments right to
 # left, so a site that leaves the order to C shows up here) and in the VM
 # with and without JIT. With clang on PATH the -O0 build is repeated with
-# it. Usage: t/operand_order_matrix/run.sh [WORKDIR]
+# it. The typed forms are spread over several programs (MATRIX_PARTS);
+# MATRIX_JOBS programs are built and run at a time.
+# Usage: t/operand_order_matrix/run.sh [WORKDIR]
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${STRADA_ROOT:-$(cd "$HERE/../.." && pwd)}"
 W="${1:-$(mktemp -d)}"
+JOBS="${MATRIX_JOBS:-$(nproc 2>/dev/null || echo 2)}"
+PARTS="${MATRIX_PARTS:-12}"
 mkdir -p "$W"
-python3 "$HERE/gen.py" "$W" || exit 2
+python3 "$HERE/gen.py" "$W" "$PARTS" || exit 2
+variants="g2 g0 vm vmn"
+if command -v clang > /dev/null 2>&1; then variants="$variants cl"; fi
+. "$HERE/../matrix_jobs.sh"
+programs="guarded plain"
+for ((n = 1; n <= PARTS; n++)); do programs="$programs typed_$n"; done
+for v in $variants; do for p in $programs; do echo "$p $v"; done; done | matrix_jobs "$JOBS"
 bad=0
 total=0
-for p in plain guarded typed; do
-    src="$W/$p.strada"
-    "$ROOT/strada" -O0 -o "$W/${p}_g0" "$src" > "$W/$p.build0" 2>&1 || { echo "FAIL: $p does not compile at -O0"; grep -m3 error "$W/$p.build0"; bad=$((bad+1)); continue; }
-    "$ROOT/strada" -O2 -o "$W/${p}_g2" "$src" > "$W/$p.build2" 2>&1 || { echo "FAIL: $p does not compile at -O2"; bad=$((bad+1)); continue; }
-    "$W/${p}_g0" > "$W/$p.g0" 2>&1
-    "$W/${p}_g2" > "$W/$p.g2" 2>&1
-    "$ROOT/interpreter/strada-interp" "$src" > "$W/$p.vm" 2>&1
-    "$ROOT/interpreter/strada-interp" --no-jit "$src" > "$W/$p.vmn" 2>&1
-    runs="$W/$p.g0 $W/$p.g2 $W/$p.vm $W/$p.vmn"
-    if command -v clang > /dev/null 2>&1; then
-        if CC=clang "$ROOT/strada" -O0 -o "$W/${p}_cl" "$src" > "$W/$p.buildcl" 2>&1; then
-            "$W/${p}_cl" > "$W/$p.cl" 2>&1
-            runs="$runs $W/$p.cl"
-        fi
-    fi
+for p in $programs; do
+    for v in $variants; do
+        [ -f "$W/$p.$v.nobuild" ] || continue
+        [ "$v" = cl ] && continue       # clang is an extra
+        echo "FAIL: $p does not compile ($v)"; grep -m3 error "$W/$p.$v.build"; bad=$((bad+1))
+        continue 2
+    done
+    want=$(cat "$W/$p.count")
     n=$(wc -l < "$W/$p.g0")
     total=$((total+n))
+    # all of them stopping at the same form would agree with each other
+    [ "$n" = "$want" ] || { echo "FAIL: $p printed $n of $want forms"; bad=$((bad+1)); }
     # addresses printed by a few forms differ per run: compare the logs only
-    for r in $runs; do sed -e 's/ = .*$//' "$r" > "$r.log"; done
-    first="$W/$p.g0.log"
-    for r in $runs; do
-        if ! cmp -s "$first" "$r.log"; then
-            d=$(diff "$first" "$r.log" | grep -c '^<')
-            echo "FAIL: $p: $d forms differ between $(basename $first) and $(basename $r.log)"
-            diff "$first" "$r.log" | head -6
+    sed -e 's/ = .*$//' "$W/$p.g0" > "$W/$p.g0.log"
+    for v in $variants; do
+        [ "$v" != g0 ] && [ -f "$W/$p.$v" ] || continue
+        sed -e 's/ = .*$//' "$W/$p.$v" > "$W/$p.$v.log"
+        if ! cmp -s "$W/$p.g0.log" "$W/$p.$v.log"; then
+            d=$(diff "$W/$p.g0.log" "$W/$p.$v.log" | grep -c '^[<>]')
+            [ "$d" = 0 ] && d=1
+            echo "FAIL: $p: $d lines differ between $p.g0.log and $p.$v.log"
+            diff "$W/$p.g0.log" "$W/$p.$v.log" | head -6
             bad=$((bad+d))
         fi
     done

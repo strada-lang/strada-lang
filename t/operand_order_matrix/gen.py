@@ -4,11 +4,13 @@ append their name to a log. Writes three programs into the directory given
 as argv[1]:
   plain.strada   forms with str operands; the program has no `try`
   guarded.strada the same forms, each once more inside a `try` block
-  typed.strada   int / num / str / untyped / borrowed-element operands
-Every program prints one line per form: "<n> <log>"."""
+  typed_N.strada int / num / str / untyped / borrowed-element operands, in
+                 argv[2] parts (default 1)
+Every program prints one line per form: "<n> <log>"; NAME.count holds how many."""
 import re, sys, os
 
 out_dir = sys.argv[1]
+parts = int(sys.argv[2]) if len(sys.argv) > 2 else 1
 
 PRE_A = r'''
 my scalar $log = "";
@@ -174,6 +176,10 @@ def inst_a(f):
         o = re.sub(r'(?<![A-Za-z_":$])%s(?![A-Za-z_":(])' % L, 't("%s")' % L.lower(), o)
     return o
 
+def count(name, n):
+    with open(os.path.join(out_dir, name.replace(".strada", ".count")), "w") as f:
+        f.write("%d\n" % n)
+
 def write_a(name, with_try):
     funcs, calls = [], []
     for i, f in enumerate(FORMS_A):
@@ -185,6 +191,7 @@ def write_a(name, with_try):
             calls.append('    $log = ""; g%d(); say("%dt " . $log);' % (i, i))
     open(os.path.join(out_dir, name), "w").write(
         PRE_A + "".join(funcs) + "func main() int {\n" + "\n".join(calls) + "\n    return 0;\n}\n")
+    count(name, len(calls))
 
 PRE_B = r'''
 my scalar $log = "";
@@ -291,18 +298,21 @@ def forms_b():
     seen = set()
     return [f for f in fs if not (f in seen or seen.add(f))]
 
-def write_b(name):
+def write_b(name, lo, hi):
     funcs, calls = [], []
-    for i, f in enumerate(forms_b()):
+    for i, f in list(enumerate(forms_b()))[lo:hi]:
         code = re.sub(r'\b([IFSU])\(([a-c])\)', r'\1("\2")', f)
         funcs.append("func c%d() scalar {\n%s    %s\n    if (is_ref($s)) { return \"R\"; } return $s;\n}\n" % (i, DECL_B, code))
         calls.append('    $log = ""; $v = c%d(); if (is_ref($v)) { $v = "R"; } say("%d " . $log . " = " . $v);' % (i, i))
     open(os.path.join(out_dir, name), "w").write(
         PRE_B + "".join(funcs) + "func main() int {\n    my scalar $v = 0;\n" + "\n".join(calls) + "\n    return 0;\n}\n")
-    open(os.path.join(out_dir, name + ".forms"), "w").write("\n".join(forms_b()) + "\n")
+    count(name, len(calls))
 
 write_a("plain.strada", False)
 write_a("guarded.strada", True)
 open(os.path.join(out_dir, "plain.strada.forms"), "w").write("\n".join(FORMS_A) + "\n")
-write_b("typed.strada")
+total = len(forms_b())
+for n in range(parts):
+    write_b("typed_%d.strada" % (n + 1), total * n // parts, total * (n + 1) // parts)
+open(os.path.join(out_dir, "typed.strada.forms"), "w").write("\n".join(forms_b()) + "\n")
 print("forms: %d plain, %d guarded, %d typed" % (len(FORMS_A), 2 * len(FORMS_A), len(forms_b())))

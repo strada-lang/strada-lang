@@ -4,14 +4,17 @@ read when its operator runs, so it sees what a later operand of the same
 operator assigned to it (Perl). Every case is one statement with such an
 operand (the victim) and a later operand that assigns it (the trigger).
 
-Writes into the directory given as argv[1]:
-  plain.strada    the cases, in a program without `try`
-  guarded.strada  the same cases, each statement inside a `try` block
-  twin.pl         the same program in Perl; its output is the expectation
+Writes into the directory given as argv[1], for argv[2] parts N (default 1):
+  plain_N.strada    the cases, in programs without `try`
+  guarded_N.strada  the same cases, each statement inside a `try` block
+  twin.pl           all cases in one Perl program; its output is the expectation
+The parts hold the cases in order, so their outputs one after the other are
+what one program with all cases prints.
 Every program prints one line per case: "<id> <result>"."""
 import re, sys
 
 out_dir = sys.argv[1]
+parts = int(sys.argv[2]) if len(sys.argv) > 2 else 1
 
 # ---- victims ---------------------------------------------------------------
 # name, read expression, modes, kind ('' untyped, 'int', 'num')
@@ -303,16 +306,21 @@ def body(cid, setup, st, guarded):
     lines.append('say("%s " . $y);' % cid)
     return lines
 
-def program(guarded):
+def program(guarded, lo, hi):
+    used = []
+    for i in range(lo, hi):
+        cid, setup, st = cases[i]
+        used.append('func c%d() void {' % i)
+        used += ['    ' + l for l in body(cid, setup, st, guarded)]
+        used.append('}')
+    text = '\n'.join(used)
+    called = set(re.findall(r'\b(f[SN]\w*)\(', text))
     out = [HEADER]
-    out += trig_defs
+    out += [d for d in trig_defs if re.match(r'func (\w+)', d).group(1) in called]
     out.append('')
-    for i, (cid, setup, st) in enumerate(cases):
-        out.append('func c%d() void {' % i)
-        out += ['    ' + l for l in body(cid, setup, st, guarded)]
-        out.append('}')
+    out.append(text)
     out.append('func main() int {')
-    for i in range(len(cases)):
+    for i in range(lo, hi):
         out.append('    c%d();' % i)
     out.append('    return 0;')
     out.append('}')
@@ -329,8 +337,11 @@ def to_perl(src):
     s = re.sub(r'\b(my|our) (scalar|int|num|str|array|hash) ', r'\1 ', s)
     return 'use v5.36;\nno warnings;\n' + s + '\nmain();\n'
 
-plain = program(False)
-open(out_dir + '/plain.strada', 'w').write(plain)
-open(out_dir + '/guarded.strada', 'w').write(program(True))
-open(out_dir + '/twin.pl', 'w').write(to_perl(plain))
+for n in range(parts):
+    lo, hi = len(cases) * n // parts, len(cases) * (n + 1) // parts
+    for name, guarded in (('plain', False), ('guarded', True)):
+        with open('%s/%s_%d.strada' % (out_dir, name, n + 1), 'w') as f:
+            f.write(program(guarded, lo, hi))
+with open(out_dir + '/twin.pl', 'w') as f:
+    f.write(to_perl(program(False, 0, len(cases))))
 print('%d cases' % len(cases))
