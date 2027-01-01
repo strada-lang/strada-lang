@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2027-01-01)
 
 - **Threads: printing to a pipe or terminal, and reading or writing long files,
   let other threads run** while they wait (`print`, `say`, `printf`,
