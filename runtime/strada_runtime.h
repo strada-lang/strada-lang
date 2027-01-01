@@ -2675,6 +2675,9 @@ StradaValue* strada_mkfifo(StradaValue *path, StradaValue *mode);
 StradaValue* strada_rewinddir(StradaValue *dh);
 StradaValue* strada_getservbyname(StradaValue *name, StradaValue *proto);
 StradaValue* strada_crc32(StradaValue *sv);
+StradaValue* strada_pf_enc(StradaValue *v);       /* Parallel::Fork's encoding; undef: not done */
+StradaValue* strada_pf_dec(StradaValue *bytes);
+StradaValue* strada_pf_dec_plain(StradaValue *bytes);
 StradaValue* strada_uuid(void);
 StradaValue* strada_socket_select(StradaValue *sockets, int timeout_ms);
 int strada_socket_fd(StradaValue *sock);

@@ -5234,6 +5234,7 @@ func builtin_max_args(str $name) int {
     elsif ($n == 11) {
         if (index(" sys::qr_new ", $k) >= 0) { return 3; }
         if (index(" sys::getcwd sys::getgid sys::getpid sys::getuid sys::random sys::setsid ", $k) >= 0) { return 1; }
+        if (index(" sys::pf_dec sys::pf_enc ", $k) >= 0) { return 2; }
         if (index(" async::lock async::race async::recv c::read_ptr deref_array math::floor math::frexp math::isinf ", $k) >= 0) { return 2; }
         if (index(" math::isnan math::log10 math::round math::trunc set_package sys::caller sys::chroot sys::ferror ", $k) >= 0) { return 2; }
         if (index(" sys::fileno sys::getenv sys::getsid sys::gmtime sys::is_dir sys::isatty sys::isweak sys::mktime ", $k) >= 0) { return 2; }

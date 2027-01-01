@@ -9160,6 +9160,14 @@ func gen_builtin_g8(scalar $cg, scalar $expr, str $name) int {
             gen_call_with_arg_cleanup($cg, "strada_crc32", $expr->{"args"}, 1);
             return 1;
         }
+        if ($name eq "sys::pf_enc") {
+            gen_call_with_arg_cleanup($cg, "strada_pf_enc", $expr->{"args"}, 1);
+            return 1;
+        }
+        if ($name eq "sys::pf_dec") {
+            gen_call_with_arg_cleanup($cg, "strada_pf_dec", $expr->{"args"}, 1);
+            return 1;
+        }
         if ($name eq "sys::setgroups") {
             gen_call_with_arg_cleanup($cg, "strada_setgroups", $expr->{"args"}, 1);
             return 1;

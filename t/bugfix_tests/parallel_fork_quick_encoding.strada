@@ -1,0 +1,106 @@
+# EXPECT: bytes 0 | values 0 | damaged 0 | errors 3 | objects Dog rex Cat 1 | destroyed 5 | big 300000
+# Parallel::Fork packs ordinary data in the runtime (core::pf_enc / pf_dec) and
+# the rest in Strada: both must give the same bytes, values and errors.
+use lib "lib";
+use Parallel::Fork;
+
+package Dog;
+has rw str $name;
+our int $gone = 0;
+func DESTROY(scalar $self) void { $gone++; }
+
+package Up;
+func TIEHASH($c) { return bless({}, $c); }
+func FETCH($s, $k) { return "fetched " . $k; }
+func FIRSTKEY($s) { return "a"; }
+func NEXTKEY($s, $l) { return $l eq "a" ? "b" : undef; }
+
+package main;
+
+my int $seed = 12345;
+func rnd(int $n) int { $seed = ($seed * 1103515245 + 12345) % 2147483648; return ($seed >> 8) % $n; }
+
+func scalars() array {
+    my $utf = core::pack("U*", 0x263a, 65, 0xe9);
+    my $x = 5;
+    return (undef, 0, 1, -1, 7, 1 << 61, -(1 << 61), 4611686018427387904, 9223372036854775807,
+        -9223372036854775807 - 1, 9223372036854775808, 18446744073709551615, 0.5, -0.0, 1.25, 1e15, 1e14 + 0.0,
+        3.0, -17.0, 1e300, 1.1e-300, 0.1 + 0.2, 9e18 + 0.0, 123456789012345680.0, math::pow(10, 400), -math::pow(10, 400),
+        "", "a", "12", "a\0b", ";:", core::pack("C*", 0xff, 0xfe, 0x41), core::pack("C*", 0xc3, 0xa9), $utf,
+        "caf\x{e9}", "x" x 5000, $utf x 50, \$x, \\$x, qr/a+b/i, $x == 5, $x == 6);
+}
+func value(int $depth) scalar {
+    my @s = scalars();
+    my int $k = $depth > 4 ? 0 : rnd(8);
+    if ($k < 4) { return $s[rnd(scalar(@s))]; }
+    if ($k < 6) { my @a = (); my int $n = rnd(6); while ($n-- > 0) { push(@a, value($depth + 1)); } return \@a; }
+    my %h = ();
+    my int $n = rnd(12);
+    while ($n-- > 0) {
+        my $key = rnd(5) == 0 ? core::pack("U*", 0x3b1 + rnd(9)) : rnd(6) == 0 ? core::pack("C*", 0xe9, rnd(256)) : "k" . rnd(40);
+        $h{$key} = value($depth + 1);
+    }
+    delete($h{"k3"});
+    return $k == 7 ? bless(\%h, "Plain" . rnd(3)) : \%h;
+}
+func attempt(scalar $f) str { try { my $v = $f->(); return "ok " . $v; } catch ($e) { return "error " . $e; } }
+
+func job() scalar {
+    return [Dog::new("name", "rex"), bless(["c"], "Cat"), { "n" => 1 }];
+}
+
+func main() int {
+    my (int $bytes, int $values, int $damaged) = (0, 0, 0);
+    my @all = scalars();
+    for (my int $i = 0; $i < 400; $i++) { push(@all, value(0)); }
+    foreach my $v (@all) {
+        my $a = Parallel::Fork::freeze([$v]);
+        my $b = Parallel::Fork::slow_freeze([$v]);
+        if ($a ne $b) { $bytes++; say("bytes differ: ", $b); }
+        my $p = Parallel::Fork::thaw($b);
+        my $q = Parallel::Fork::slow_thaw($b);
+        if (Parallel::Fork::slow_freeze($p) ne $b || Parallel::Fork::slow_freeze($q) ne $b) { $values++; }
+        if (length($b) > 4000) { next; }
+        for (my int $i = 0; $i < 4; $i++) {             # damaged bytes
+            my $d = $b;
+            my int $at = rnd(length($d));
+            if ($i == 0) { $d = substr($d, 0, $at); }
+            elsif ($i == 1) { $d .= "U"; }
+            else { substr($d, $at, 1) = chr(rnd(3) == 0 ? 48 + rnd(12) : 32 + rnd(90)); }
+            my $r1 = attempt(func () { return Parallel::Fork::slow_freeze(Parallel::Fork::thaw($d)); });
+            my $r2 = attempt(func () { return Parallel::Fork::slow_freeze(Parallel::Fork::slow_thaw($d)); });
+            if ($r1 ne $r2) { $damaged++; say("damaged: ", $d, "\n  ", $r1, "\n  ", $r2); }
+        }
+    }
+
+    my int $errors = 0;                                 # as before: what cannot be sent
+    my $deep = [];
+    for (my int $i = 0; $i < 450; $i++) { $deep = [$deep]; }
+    my $loop = {};
+    $loop->{"me"} = $loop;
+    foreach my $v ($deep, $loop, [func () { return 1; }]) {
+        if (attempt(func () { return Parallel::Fork::freeze($v); }) =~ /^error Parallel::Fork: (value is nested|cannot send a function)/) { $errors++; }
+    }
+    core::weaken($loop->{"me"});
+    tie(my %t, "Up");
+    if (Parallel::Fork::thaw(Parallel::Fork::freeze([\%t]))->[0]->{"b"} ne "fetched b") { say("tied hash"); }
+
+    my $r = Parallel::Fork::run(\&job);
+    my $line = ref($r->[0]) . " " . $r->[0]->name() . " " . ref($r->[1]) . " " . $r->[2]->{"n"};
+    $r = undef;
+    for (my int $i = 0; $i < 3; $i++) {                 # each object is destroyed once
+        my $o = Parallel::Fork::thaw("A1:B3:DogH1:S4:nameS1:x");
+        $o = undef;
+    }
+    attempt(func () { return Parallel::Fork::thaw("A2:B3:DogH1:S4:nameS1:x"); });      # cut off: one more
+
+    my $echo = Parallel::Fork::start(func () { while (my $m = Parallel::Fork::recv()) { Parallel::Fork::send($m); } return 1; });
+    my @big = map { { "id" => $_, "text" => "row number " . $_ }; } (1 .. 300000);
+    $echo->send(\@big);
+    my $back = $echo->recv();
+    my int $same = 0;
+    for (my int $i = 0; $i < 300000; $i++) { if ($back->[$i]->{"id"} == $i + 1 && $back->[$i]->{"text"} eq $big[$i]->{"text"}) { $same++; } }
+    $echo->result();
+    say("bytes ${bytes} | values ${values} | damaged ${damaged} | errors ${errors} | objects ", $line, " | destroyed ", $Dog::gone, " | big ", $same);
+    return 0;
+}

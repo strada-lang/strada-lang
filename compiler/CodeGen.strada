@@ -10211,6 +10211,8 @@ func build_owned_call_builtins() scalar {
     $owned_set{"sys::int_fit"} = 1;
     $owned_set{"sys::qr_new"} = 1;
     $owned_set{"sys::crc32"} = 1;
+    $owned_set{"sys::pf_enc"} = 1;
+    $owned_set{"sys::pf_dec"} = 1;
     $owned_set{"sys::setgroups"} = 1;
     $owned_set{"sys::getsockopt"} = 1;
     $owned_set{"sys::shutdown"} = 1;

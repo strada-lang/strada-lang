@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`Parallel::Fork` packs results and messages in the runtime**: large results
+  and messages are several times faster. Ordinary data only; tied values and the
+  like take the way they took before. The number `-0.0` arrives as `-0.0`.
+- **`strada-interp`**: a hash handed to a builtin function or got from one keeps
+  its keys' kind (characters or bytes); a key with non-ASCII characters arrived
+  as bytes.
+
 ## 0.9.1 (2027-01-01)
 
 - **Threads: printing to a pipe or terminal, and reading or writing long files,

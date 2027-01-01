@@ -1,0 +1,20 @@
+# Parallel::Fork::freeze / thaw: results, objects and damaged bytes leak nothing.
+use lib "lib";
+use Parallel::Fork;
+package Cat;
+has rw str $name;
+package main;
+func main() int {
+    my $v = { "a" => [1, 2.5, "x", undef, { "k" => "v" }], "o" => Cat::new("name", "tom"), core::pack("U*", 0x3b1) => 1 << 62 };
+    for (my int $i = 0; $i < 20; $i++) {
+        my $f = Parallel::Fork::freeze($v);
+        my $c = Parallel::Fork::thaw($f);
+        if ($c->{"o"}->name() ne "tom") { say("wrong"); }
+        for (my int $n = 1; $n < length($f); $n += 7) {
+            try { Parallel::Fork::thaw(substr($f, 0, $n)); } catch ($e) { }
+        }
+        try { Parallel::Fork::freeze([1, [func () { return 1; }]]); } catch ($e) { }
+    }
+    say("done");
+    return 0;
+}

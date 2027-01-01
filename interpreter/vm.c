@@ -56,6 +56,14 @@ static StradaValue *vmg_arena_active(void) { return strada_new_int(strada_arena_
 static StradaValue *vmg_mmap(StradaValue *addr, StradaValue *len, StradaValue *prot, StradaValue *flags, StradaValue *fd, StradaValue *off) {
     return strada_mmap(addr, len, prot, flags, fd, off);
 }
+/* A bridged builtin gets a tied array or hash without its elements (nothing is
+ * FETCHed): core::pf_enc then leaves the value to lib/Parallel/Fork.strada. */
+static __thread int g_conv_saw_tied = 0;
+static StradaValue *vm_pf_enc(StradaValue *v) {
+    int tied = g_conv_saw_tied;
+    g_conv_saw_tied = 0;
+    return tied ? strada_new_undef() : strada_pf_enc(v);
+}
 #include "vm_generic_builtins.inc"
 
 /* The JIT's call fast path compares frame_count against one bound: frame_cap, or
@@ -6368,6 +6376,7 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
             StradaValue *c;
             if (VM_PTR_TYPE(v) == VM_OBJ_ARRAY) {
                 VMArray *va = VM_AS_ARRAY(v);
+                if (!VM_IS_UNDEF(va->tied_obj)) g_conv_saw_tied = 1;
                 c = strada_new_array();
                 if (va->class_name) strada_bless(c, va->class_name);
                 vm_conv_remember_sv(va, c);
@@ -6375,12 +6384,15 @@ static StradaValue *vm_to_sv_depth(VMValue v, int depth, int nested) {
                     strada_array_push_take(c->value.av, vm_to_sv_depth(va->items[i], depth + 1, 1));
             } else {
                 VMHash *vh = VM_AS_HASH(v);
+                if (!VM_IS_UNDEF(vh->tied_obj)) g_conv_saw_tied = 1;
                 c = strada_new_hash();
                 if (vh->class_name) strada_bless(c, vh->class_name);
                 vm_conv_remember_sv(vh, c);
                 for (int i = 0; i < vh->capacity; i++)
                     if (vh->entries[i].occupied == 1) {
                         StradaValue *ksv = strada_new_str_len(vh->entries[i].key, vh->entries[i].keylen);
+                        int nonascii = 0;
+                        if (!vh->entries[i].key_bytes && vm_utf8_is_valid_str(vh->entries[i].key, vh->entries[i].keylen, &nonascii) && nonascii) STRADA_SET_UTF8_FLAG(ksv);
                         StradaValue *vsv = vm_to_sv_depth(vh->entries[i].value, depth + 1, 1);
                         strada_hash_set_sv(c->value.hv, ksv, vsv);
                         strada_decref(ksv);
@@ -6521,8 +6533,10 @@ static VMValue sv_to_vm_container(StradaValue *c, const char *cls, int depth) {
          * slots inside the region have key == NULL. */
         for (size_t i = 0; i < hv->next_slot; i++) {
             if (hv->entries[i].key == NULL) continue;
-            vm_hash_set_n(h, hv->entries[i].key->data, hv->entries[i].key->len,
-                          sv_to_vm_depth(hv->entries[i].value, depth + 1));
+            VMValue ev = sv_to_vm_depth(hv->entries[i].value, depth + 1);
+            g_vm_key_bytes_hint = hv->entries[i].key_bytes ? hv->entries[i].key->data : NULL;
+            vm_hash_set_n(h, hv->entries[i].key->data, hv->entries[i].key->len, ev);
+            g_vm_key_bytes_hint = NULL;
         }
     }
     return VM_MAKE_PTR(h);

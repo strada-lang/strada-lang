@@ -251,6 +251,8 @@ static const struct { const char *name; int min; } vm_builtin_min[] = {
     {"core::ord_byte", 1},
     {"core::pack", 1},
     {"core::pclose", 1},
+    {"core::pf_dec", 1},
+    {"core::pf_enc", 1},
     {"core::poll", 2},
     {"core::popen", 2},
     {"core::ptr_deref_int", 1},

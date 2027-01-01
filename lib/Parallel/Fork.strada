@@ -97,6 +97,11 @@ worker number W takes items W, W + workers, W + 2 * workers and so on. If any
 call throws, C<map> waits for all workers and then throws the first error in
 worker order.
 
+For many small items pass one item per block of work (a start and an end), not
+one per record: each item costs a call and a packed result, and a worker that
+reads neighbouring records touches less of the parent's memory, which the
+system copies as it is touched.
+
 =head2 Parallel::Fork::freeze($value), Parallel::Fork::thaw($bytes)
 
 The encoding used for results: C<freeze> gives a byte string, C<thaw> gives
@@ -162,7 +167,7 @@ that called C<start> exists.
 =cut
 
 package Parallel::Fork;
-version "1.1.0";
+version "1.1.1";
 
 # ---------------------------------------------------------------- encoding
 #
@@ -242,6 +247,13 @@ private func enc_value(scalar $sb, scalar $v, int $depth) void {
 }
 
 func freeze(scalar $value) str {
+    my scalar $quick = core::pf_enc($value);       # undef: not ordinary data
+    if (defined($quick)) { return $quick; }
+    return slow_freeze($value);
+}
+
+# The same in Strada, for everything core::pf_enc / pf_dec leave alone.
+func slow_freeze(scalar $value) str {
     my scalar $sb = sb::new();
     enc_value($sb, $value, 0);
     # Bytes, whatever mix of character and byte strings went in.
@@ -288,6 +300,7 @@ private func dec_value(scalar $st, int $depth) scalar {
             if ($text !~ /^-?[0-9]+$/) { dec_fail($st, "bad integer"); }
             return $text + 0;
         }
+        if ($text eq "-0") { return -0.0; }
         my num $d = $text + 0.0;
         return $d;
     }
@@ -339,6 +352,12 @@ private func dec_value(scalar $st, int $depth) scalar {
 
 func thaw(scalar $bytes) scalar {
     my str $buf = core::pack("a*", $bytes);
+    my scalar $quick = core::pf_dec($buf);
+    return $quick if defined($quick);
+    return slow_thaw($buf);
+}
+
+func slow_thaw(str $buf) scalar {
     my hash %st = ("buf" => $buf, "pos" => 0, "len" => core::byte_length($buf));
     my scalar $v = dec_value(\%st, 0);
     if ($st{"pos"} != $st{"len"}) { dec_fail(\%st, "extra bytes"); }
@@ -400,7 +419,7 @@ private func end_send(scalar $c, scalar $value) void {
     # A side that is gone must be an error here, not the signal that ends us.
     my scalar $old = core::signal("PIPE", "IGNORE");
     while ($at < $len) {
-        my int $n = core::write_fd($c->{"fd"}, $at == 0 ? $data : substr($data, $at));
+        my int $n = core::write_fd($c->{"fd"}, $len <= 262144 ? substr($data, $at) : substr($data, $at, 262144));
         if ($n > 0) { $at += $n; next; }
         if (core::errno() != 11 && core::errno() != 35) { last; }     # EAGAIN: full
         end_wait($c, 1, -1);

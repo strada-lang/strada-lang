@@ -820,6 +820,8 @@ func get_builtins() scalar {
     $b{"sys::int_fit"} = 1;
     $b{"sys::qr_new"} = 1;
     $b{"sys::crc32"} = 1;
+    $b{"sys::pf_enc"} = 1;
+    $b{"sys::pf_dec"} = 1;
     $b{"sys::setgroups"} = 1;
     $b{"sys::getsockopt"} = 1;
     $b{"sys::shutdown"} = 1;

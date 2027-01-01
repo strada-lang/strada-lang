@@ -284,6 +284,7 @@ TESTS=(
     "test_bug_hunt_1228b"
     "test_bug_hunt_1229"
     "test_bug_hunt_1230"
+    "test_parallel_fork_encoding"
     "test_callee_assigns_topic"
     "test_container_replaced_in_statement"
     "test_perl2strada_finds"

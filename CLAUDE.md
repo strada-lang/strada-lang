@@ -6505,6 +6505,13 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   stream another thread is stuck in. Tests: `gil_blocking_files`,
   `gil_handles_closed_by_others`.
 
+- **`Parallel::Fork`'s encoding is in the runtime (2027-01-01)**: `core::pf_enc` /
+  `pf_dec` (`strada_pf_*`, internal) do ordinary data and give undef for the
+  rest, which `slow_freeze` / `slow_thaw` in the module handle; both must write
+  the same bytes, so a change to the format goes in both. In the VM objects and
+  tied containers take the slow way (`strada_pf_dec_plain`, `vm_pf_enc`). Test:
+  `parallel_fork_quick_encoding`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

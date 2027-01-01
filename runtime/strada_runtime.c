@@ -35696,7 +35696,7 @@ StradaValue* strada_read_all_fd(StradaValue *fd_val) {
     if (!buf) return strada_new_str("");
 
     while (1) {
-        if (total + 1024 > capacity) {
+        if (capacity - total < 2048) {
             capacity *= 2;
             char *newbuf = realloc(buf, capacity);
             if (!newbuf) {
@@ -35706,7 +35706,7 @@ StradaValue* strada_read_all_fd(StradaValue *fd_val) {
             buf = newbuf;
         }
         cc_blocking_enter();
-        ssize_t n = read(fd, buf + total, 1024);
+        ssize_t n = read(fd, buf + total, capacity - total - 1);
         int rd_errno = errno;
         cc_blocking_leave();
         if (n < 0 && rd_errno == EINTR) continue;
@@ -40294,6 +40294,231 @@ StradaValue* strada_crc32(StradaValue *sv) {
     free(owned);
     return strada_new_int((int64_t)(c ^ 0xFFFFFFFFu));
 }
+
+/* Parallel::Fork's encoding of values (format: lib/Parallel/Fork.strada).
+ * Both directions do ordinary data only and give undef for anything else (a
+ * tied or unusual value, more than 400 levels, damaged bytes): the module
+ * then runs its own code, which handles it or throws the right message. So
+ * nothing here may run Strada code or throw. */
+#define PF_DEPTH 400
+typedef struct { char *buf; size_t len, cap; } PfBuf;
+static int pf_room(PfBuf *b, size_t n) {
+    if (n <= b->cap - b->len) return 1;
+    size_t cap = b->cap ? b->cap : 256;
+    while (cap - b->len < n) cap *= 2;
+    char *p = realloc(b->buf, cap);
+    if (!p) return 0;
+    b->buf = p;
+    b->cap = cap;
+    return 1;
+}
+static int pf_num(PfBuf *b, char tag, int64_t n, char end) {
+    if (!pf_room(b, 32)) return 0;
+    b->buf[b->len++] = tag;
+    b->len += (size_t)strada_fast_itoa(n, b->buf + b->len);
+    b->buf[b->len++] = end;
+    return 1;
+}
+static int pf_put(PfBuf *b, char tag, const char *s, size_t n) {
+    if (!pf_num(b, tag, (int64_t)n, ':') || !pf_room(b, n)) return 0;
+    memcpy(b->buf + b->len, s, n);
+    b->len += n;
+    return 1;
+}
+static int pf_enc(PfBuf *b, StradaValue *v, int depth) {
+    if (depth > PF_DEPTH) return 0;
+    if (STRADA_IS_TAGGED_INT(v)) return pf_num(b, 'I', STRADA_TAGGED_INT_VAL(v), ';');
+    if (!v) { if (!pf_room(b, 1)) return 0; b->buf[b->len++] = 'U'; return 1; }
+    if (v->meta && v->meta->is_tied) return 0;
+    StradaValue *c = v;
+    switch (v->type) {
+        case STRADA_UNDEF:
+            if (!pf_room(b, 1)) return 0;
+            b->buf[b->len++] = 'U';
+            return 1;
+        case STRADA_INT:
+            if (v->flags & STRADA_SVf_UV) {
+                if (!pf_room(b, 32)) return 0;
+                b->len += (size_t)snprintf(b->buf + b->len, 32, "I%llu;", (unsigned long long)(uint64_t)v->value.iv);
+                return 1;
+            }
+            return pf_num(b, 'I', v->value.iv, ';');
+        case STRADA_NUM: {
+            double d = v->value.nv;
+            if (!isfinite(d)) return 0;
+            if (fabs(d) < 1e15 && d == (double)(int64_t)d && !(d == 0 && signbit(d))) return pf_num(b, 'N', (int64_t)d, ';');
+            if (!pf_room(b, 40)) return 0;
+            b->len += (size_t)snprintf(b->buf + b->len, 40, "N%.17g;", d);
+            return 1;
+        }
+        case STRADA_STR: {
+            if (!v->value.pv || SV_NEEDS_STR_DISPATCH(v)) return 0;
+            size_t n = STRADA_STR_BYTELEN(v);
+            int chars = !STRADA_STR_IS_ASCII(v) && STRADA_STR_IS_UTF8(v) && utf8_is_valid(v->value.pv, n)
+                        && utf8_count_chars_len((const unsigned char *)v->value.pv, n) != n;
+            return pf_put(b, chars ? 'T' : 'S', v->value.pv, n);
+        }
+        case STRADA_REF:
+            if ((v->flags & (STRADA_SVf_SLOT_REF | STRADA_SVf_CELL_REF | STRADA_SVf_ELEM_REF | STRADA_SVf_REF_TO_REF))) return 0;
+            c = v->value.rv;
+            if (!c || STRADA_IS_TAGGED_INT(c) || (c->type != STRADA_ARRAY && c->type != STRADA_HASH)
+                || (c->meta && c->meta->is_tied)) return 0;
+            break;
+        case STRADA_ARRAY: case STRADA_HASH:
+            break;
+        default:
+            return 0;
+    }
+    const char *cls = SV_CLASS(v);
+    if (cls && *cls && !pf_put(b, 'B', cls, strlen(cls))) return 0;
+    if (c->type == STRADA_ARRAY) {
+        StradaArray *av = c->value.av;
+        if (!av || !pf_num(b, 'A', (int64_t)av->size, ':')) return 0;
+        for (size_t i = 0; i < av->size; i++) if (!pf_enc(b, av->elements[av->head + i], depth + 1)) return 0;
+        return 1;
+    }
+    StradaHash *hv = c->value.hv;
+    if (!hv || !pf_num(b, 'H', (int64_t)hv->num_entries, ':')) return 0;
+    for (size_t i = 0; i < hv->next_slot; i++) {
+        StradaHashEntry *e = &hv->entries[i];
+        if (!e->key) continue;
+        size_t n = e->key->len;
+        int chars = !e->key_bytes && !(strada_detect_ascii_flag(e->key->data, n) & STRADA_SVf_ASCII) && utf8_is_valid(e->key->data, n);
+        if (!pf_put(b, chars ? 'T' : 'S', e->key->data, n) || !pf_enc(b, e->value, depth + 1)) return 0;
+    }
+    return 1;
+}
+StradaValue* strada_pf_enc(StradaValue *v) {
+    PfBuf b = { NULL, 0, 0 };
+    StradaValue *r = pf_enc(&b, v, 0) ? strada_new_str_len(b.buf, b.len) : strada_new_undef();
+    free(b.buf);
+    return r;
+}
+
+/* Objects get their class when everything has been read: damaged bytes must
+ * not leave an object whose DESTROY runs. */
+typedef struct { const char *p, *end; int nb, cb, plain; struct PfBless { StradaValue *v; const char *cls; size_t len; } *b; } PfIn;
+static int pf_count(PfIn *in, size_t *out) {
+    size_t n = 0;
+    const char *s = in->p;
+    while (s < in->end && *s >= '0' && *s <= '9' && s - in->p < 18) n = n * 10 + (size_t)(*s++ - '0');
+    if (s == in->p || s >= in->end || *s != ':' || n > (size_t)(in->end - s)) return 0;
+    in->p = s + 1;
+    *out = n;
+    return 1;
+}
+static StradaValue *pf_dec(PfIn *in, int depth) {          /* NULL: give up */
+    if (depth > PF_DEPTH || in->p >= in->end) return NULL;
+    char tag = *in->p++;
+    size_t n;
+    switch (tag) {
+        case 'U': return strada_new_undef();
+        case 'I': case 'N': {
+            const char *s = in->p, *e = memchr(s, ';', (size_t)(in->end - s) < 41 ? (size_t)(in->end - s) : 41);
+            if (!e || e == s) return NULL;
+            in->p = e + 1;
+            const char *d = s + (*s == '-');
+            uint64_t u = 0;
+            size_t nd = (size_t)(e - d), i = 0;
+            while (i < nd && i < 19 && d[i] >= '0' && d[i] <= '9') u = u * 10 + (uint64_t)(d[i++] - '0');
+            if (i == nd && nd > 0 && nd <= 18 && !(d != s && u == 0)) {
+                int64_t iv = d != s ? -(int64_t)u : (int64_t)u;
+                if (tag == 'I') return strada_new_int(iv);
+                if (nd <= 15) return strada_new_num((double)iv);
+            }
+            char t[48];
+            memcpy(t, s, (size_t)(e - s));
+            t[e - s] = 0;
+            char *stop;
+            if (tag == 'N') {
+                if (strspn(t, "0123456789+-.e") != (size_t)(e - s)) return NULL;
+                double v = strtod(t, &stop);
+                return *stop ? NULL : strada_new_num(v);
+            }
+            if (strspn(d, "0123456789") != nd || nd > 20) return NULL;
+            errno = 0;
+            if (d != s) { long long v = strtoll(t, &stop, 10); return errno ? NULL : strada_new_int((int64_t)v); }
+            unsigned long long v = strtoull(t, &stop, 10);
+            if (errno) return NULL;
+            return v > (unsigned long long)INT64_MAX ? strada_new_uint((uint64_t)v) : strada_new_int((int64_t)v);
+        }
+        case 'S': case 'T': {
+            if (!pf_count(in, &n) || n > (size_t)(in->end - in->p)) return NULL;
+            const char *s = in->p;
+            in->p += n;
+            if (tag == 'S') return strada_new_str_len(s, n);
+            return utf8_is_valid(s, n) ? strada_new_str_len_utf8(s, n) : NULL;
+        }
+        case 'A': {
+            if (!pf_count(in, &n)) return NULL;
+            StradaValue *a = strada_new_array();
+            for (size_t i = 0; i < n; i++) {
+                StradaValue *v = pf_dec(in, depth + 1);
+                if (!v) { strada_decref(a); return NULL; }
+                strada_array_push_take(a->value.av, v);
+            }
+            return strada_ref_create_take(a);
+        }
+        case 'H': {
+            if (!pf_count(in, &n)) return NULL;
+            StradaValue *h = strada_new_hash();
+            for (size_t i = 0; i < n; i++) {
+                if (in->p >= in->end || (*in->p != 'S' && *in->p != 'T')) { strada_decref(h); return NULL; }
+                StradaValue *k = pf_dec(in, depth + 1), *v = k ? pf_dec(in, depth + 1) : NULL;
+                StradaValue **slot = v ? strada_hv_fetch_lvalue_sv_key(h, k, 1) : NULL;
+                if (k) strada_decref(k);
+                if (!slot) { if (v) strada_decref(v); strada_decref(h); return NULL; }
+                if (*slot) strada_decref(*slot);
+                *slot = v;
+            }
+            return strada_ref_create_take(h);
+        }
+        case 'B': {
+            if (in->plain || !pf_count(in, &n) || n == 0 || n > (size_t)(in->end - in->p) || memchr(in->p, 0, n)) return NULL;
+            const char *cls = in->p;
+            in->p += n;
+            StradaValue *v = pf_dec(in, depth + 1);
+            if (!v) return NULL;
+            if (STRADA_IS_TAGGED_INT(v) || v->type != STRADA_REF) { strada_decref(v); return NULL; }
+            if (in->nb == in->cb) {
+                int cap = in->cb ? in->cb * 2 : 32;
+                void *nb = realloc(in->b, (size_t)cap * sizeof(*in->b));
+                if (!nb) { strada_decref(v); return NULL; }
+                in->b = nb;
+                in->cb = cap;
+            }
+            strada_incref(v);
+            in->b[in->nb].v = v;
+            in->b[in->nb].cls = cls;
+            in->b[in->nb++].len = n;
+            return v;
+        }
+    }
+    return NULL;                        /* 'R' too: rare, the module does it */
+}
+static StradaValue *pf_dec_top(StradaValue *sv, int plain) {
+    if (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_STR || !sv->value.pv || (sv->meta && sv->meta->is_tied)) return strada_new_undef();
+    PfIn in = { sv->value.pv, sv->value.pv + STRADA_STR_BYTELEN(sv), 0, 0, plain, NULL };
+    StradaValue *r = pf_dec(&in, 0);
+    if (r && in.p != in.end) { strada_decref(r); r = NULL; }
+    char *cls = NULL;
+    size_t cap = 0;
+    for (int i = 0; i < in.nb; i++) {
+        if (r) {
+            if (in.b[i].len >= cap) { cap = in.b[i].len + 64; free(cls); cls = malloc(cap); if (!cls) strada_str_oom_abort(cap); }
+            memcpy(cls, in.b[i].cls, in.b[i].len);
+            cls[in.b[i].len] = 0;
+            strada_bless(in.b[i].v, cls);
+        }
+        strada_decref(in.b[i].v);
+    }
+    free(cls);
+    free(in.b);
+    return r ? r : strada_new_undef();
+}
+StradaValue* strada_pf_dec(StradaValue *sv) { return pf_dec_top(sv, 0); }
+/* For the VM, which must bless its own objects: undef when there is one. */
+StradaValue* strada_pf_dec_plain(StradaValue *sv) { return pf_dec_top(sv, 1); }
 
 /* core::uuid(): random (version 4) UUID, lower-case, or undef when the
  * system has no random source. */
