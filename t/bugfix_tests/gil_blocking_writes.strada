@@ -1,0 +1,95 @@
+# EXPECT: send ok 20000000 | say ok 20000001 | write_fd ok 1000000 | whole 400 | closed ok | timeout ok
+# A thread that writes to a socket or pipe whose other side does not read kept
+# the interpreter lock: every other thread stood still until there was room.
+# It waits without the lock now. Messages of several threads to one socket stay
+# whole, a socket closed by another thread ends the wait, and so does a send
+# timeout. Runs compiled and in the VM.
+my int $done = 0;
+my int $sent = 0;
+
+func ticks() int {                      # how often this thread gets to run
+    my int $n = 0;
+    my int $end = core::mono_ms() + 300;
+    while (core::mono_ms() < $end) { $n++; my str $w = "w" . $n; core::usleep(1000); }
+    return $n;
+}
+func drain(int $fd, int $want) int {
+    my int $got = 0;
+    while ($got < $want) {
+        my str $d = core::read_fd($fd, 1000000);
+        if (length($d) == 0) { last; }
+        $got += length($d);
+    }
+    return $got;
+}
+func pair() array {
+    my int $port = 0;
+    my scalar $srv = core::socket_server_host("127.0.0.1", 0, 4);
+    my scalar $c = core::socket_client("127.0.0.1", core::getsockname($srv)->{"port"});
+    my scalar $a = core::socket_accept($srv);
+    return ($a, $c);
+}
+
+func main() int {
+    my array @out = ();
+    my ($a, $b) = pair();
+
+    my str $big = "x" x 20000000;
+    my scalar $t = thread::create(func () { $sent = core::socket_send($a, $big); $done = 1; });
+    core::usleep(50000);
+    my int $n = ticks();
+    $big .= "changed meanwhile";
+    push(@out, "send " . ($n > 20 && $done == 0 ? "ok" : "stalled ${n}") . " " . drain(core::fileno($b), 20000000));
+    thread::join($t);
+
+    $done = 0;
+    $t = thread::create(func () { say($a, "y" x 20000000); $done = 1; });
+    core::usleep(50000);
+    $n = ticks();
+    push(@out, "say " . ($n > 20 && $done == 0 ? "ok" : "stalled ${n}") . " " . drain(core::fileno($b), 20000001));
+    thread::join($t);
+
+    $done = 0;
+    my scalar $p = core::pipe();
+    my int $r = $p->[0]; my int $w = $p->[1];
+    $t = thread::create(func () { $sent = core::write_fd($w, "z" x 1000000); $done = 1; });
+    core::usleep(50000);
+    $n = ticks();
+    push(@out, "write_fd " . ($n > 20 && $done == 0 ? "ok" : "stalled ${n}") . " " . drain($r, 1000000));
+    thread::join($t);
+
+    # four threads, 100 messages each, in every way of writing
+    my array @t = ();
+    foreach my str $c ("a", "b", "c", "d") {
+        push(@t, thread::create(func () {
+            for (my int $i = 0; $i < 100; $i++) {
+                my str $m = $c x (20000 + $i);
+                if ($i % 3 == 0) { say($a, $m); } elsif ($i % 3 == 1) { core::socket_send($a, $m . "\n"); } else { print($a, $m . "\n"); }
+            }
+        }));
+    }
+    core::usleep(50000);
+    my int $whole = 0;
+    for (my int $i = 0; $i < 400; $i++) {
+        my str $l = <$b>;
+        if (length($l) >= 20000 && $l eq substr($l, 0, 1) x length($l)) { $whole++; }
+    }
+    foreach my scalar $j (@t) { thread::join($j); }
+    push(@out, "whole ${whole}");
+
+    $done = 0; $sent = 0;
+    $t = thread::create(func () { $sent = core::socket_send($a, "q" x 30000000); $done = 1; });
+    core::usleep(100000);
+    core::socket_close($a);
+    thread::join($t);
+    push(@out, "closed " . ($sent < 30000000 ? "ok" : "sent"));
+
+    ($a, $b) = pair();
+    core::setsockopt(core::fileno($a), 1, 21, core::pack("qq", 0, 300000));
+    my int $t0 = core::mono_ms();
+    $sent = core::socket_send($a, "q" x 30000000);
+    my int $ms = core::mono_ms() - $t0;
+    push(@out, "timeout " . ($sent < 30000000 && $ms < 8000 ? "ok" : "${sent} ${ms}"));
+    say(join(" | ", @out));
+    return 0;
+}

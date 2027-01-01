@@ -1,0 +1,72 @@
+# ssl:: calls that wait: other threads run meanwhile, a close from another
+# thread ends the wait, messages of several threads stay whole.
+use ssl;
+my int $gap = 0;
+my int $stop = 0;
+func ticker() void {
+    my int $last = core::mono_ms();
+    while ($stop == 0) { core::usleep(2000); my int $n = core::mono_ms(); if ($n - $last > $gap) { $gap = $n - $last; } $last = $n; }
+}
+func main(int $argc, array @argv) int {
+    my str $port = $argv[1];
+    my int $srv = ssl::server(int($port), $argv[2], $argv[3]);
+    if ($srv == 0) { say("no server"); return 1; }
+    my array @out = ();
+    my int $a = 0;
+    my str $got = "";
+    my scalar $t = thread::create(func () { $a = ssl::accept($srv); });
+    core::usleep(50000);
+    my scalar $tk = thread::create(func () { ticker(); });
+    core::usleep(900000);                       # accept waits
+    my int $c = ssl::connect_insecure("127.0.0.1", int($port));
+    thread::join($t);
+    push(@out, $a != 0 && $c != 0 ? "connected" : "no connection");
+    $t = thread::create(func () { $got = ssl::read($a, 100); });
+    core::usleep(900000);                       # read waits
+    ssl::write($c, "hello");
+    thread::join($t);
+    push(@out, $got);
+    # nobody reads: the write waits
+    ssl::set_timeout($a, -1); ssl::set_timeout($c, -1);
+    my int $sent = 0;
+    my str $big = "x" x 20000000;
+    $t = thread::create(func () { $sent = ssl::write($c, $big); });
+    core::usleep(900000);
+    $big .= "y";
+    my int $n = 0; my int $bad = 0;
+    while ($n < 20000000) { my str $d = ssl::read($a, 65536); if (length($d) == 0) { last; } $n += length($d); if (index($d, "y") >= 0) { $bad++; } }
+    thread::join($t);
+    push(@out, "${sent} ${n} ${bad}");
+    my array @w = ();
+    foreach my str $l ("a", "b", "c") {
+        push(@w, thread::create(func () { for (my int $i = 0; $i < 60; $i++) { ssl::write($c, ($l x (50000 + $i)) . "\n"); } }));
+    }
+    core::usleep(200000);
+    my str $buf = ""; my int $lines = 0; my int $whole = 0;
+    while ($lines < 180) {
+        my str $d = ssl::read($a, 65536);
+        if (length($d) == 0) { last; }
+        $buf .= $d;
+        my int $at = index($buf, "\n");
+        while ($at >= 0) {
+            my str $m = substr($buf, 0, $at); $buf = substr($buf, $at + 1); $lines++;
+            if (length($m) >= 50000 && $m eq substr($m, 0, 1) x length($m)) { $whole++; }
+            $at = index($buf, "\n");
+        }
+    }
+    foreach my scalar $j (@w) { thread::join($j); }
+    push(@out, "whole ${whole}");
+    # closed while it waits
+    my str $r = "?";
+    $t = thread::create(func () { $r = ssl::read($a, 100); });
+    core::usleep(100000);
+    ssl::close($a);
+    thread::join($t);
+    push(@out, "closed " . length($r));
+    ssl::close($c);
+    ssl::close($srv);
+    $stop = 1; thread::join($tk);
+    push(@out, $gap < 600 ? "no stall" : "stalled ${gap} ms");
+    say(join(", ", @out));
+    return 0;
+}

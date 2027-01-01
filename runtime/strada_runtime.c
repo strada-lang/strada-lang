@@ -2324,11 +2324,13 @@ static void gil_drop(void) {
     gil_drop_locked();
     pthread_mutex_unlock(&gil_mu);
 }
+static void fd_writer_atfork_child(void);
 static void gil_atfork_child(void) {
     /* Only the forking thread survives; it holds the lock if it was on. */
     pthread_mutex_init(&gil_mu, NULL);
     pthread_cond_init(&gil_free_cv, NULL);
     pthread_cond_init(&gil_switch_cv, NULL);
+    fd_writer_atfork_child();
     gil_waiters = 0;
     gil_locked = strada_gil_on ? 1 : 0;
     __atomic_store_n(&gil_owner, strada_gil_on ? (unsigned long)pthread_self() : 0UL, __ATOMIC_RELEASE);
@@ -10406,53 +10408,209 @@ void strada_say(StradaValue *sv) {
     fflush(stdout);
 }
 
-/* Flush buffered write bytes; preserves unsent tail on partial/EAGAIN send. */
+/* ----- Writing to a socket or descriptor whose other side does not read -----
+ * With the interpreter lock on, a send never blocks: when the system takes no
+ * more bytes, the thread waits for room with the lock handed over, and sends
+ * on when it has it again. Every send therefore happens under the lock, and
+ * what may have changed meanwhile is looked at after each wait:
+ *  - another thread may write to the same socket: it waits until the one that
+ *    began has finished (FdWriter), so messages do not mix;
+ *  - it may close the socket (sb->fd changes) or drop its last reference (the
+ *    buffer is kept with shared_handle_retain);
+ *  - it may change the value the bytes came from: they are copied first.
+ * No Strada code runs between fd_writer_begin and fd_writer_end. */
+typedef struct FdWriter {
+    const void *key;                /* the socket's buffer, or fd_key(FD) */
+    pthread_t me;
+    struct FdWriter *next;
+} FdWriter;
+static FdWriter *fd_writers = NULL;         /* guarded by the interpreter lock */
+static int fd_writer_waiting = 0;
+static pthread_mutex_t fd_writer_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fd_writer_cv = PTHREAD_COND_INITIALIZER;
+#define fd_key(fd) ((const void *)(((uintptr_t)(unsigned)(fd) << 1) | 1))
+
+static void fd_writer_atfork_child(void) {  /* the other threads are gone */
+    fd_writers = NULL;
+    fd_writer_waiting = 0;
+    pthread_mutex_init(&fd_writer_mu, NULL);
+    pthread_cond_init(&fd_writer_cv, NULL);
+}
+
+/* The buffer kept over a wait: 0 when this was its last holder (now freed) */
+static int sock_unretain(StradaSocketBuffer *sb) {
+    if (!shared_handle_release(sb)) return 1;
+    if (sb->fd >= 0) close(sb->fd);
+    free(sb);
+    return 0;
+}
+
+/* Is another thread writing there? */
+static FdWriter *fd_writer_other(const void *key) {
+    for (FdWriter *o = fd_writers; o; o = o->next) {
+        if (o->key == key && !pthread_equal(o->me, pthread_self())) return o;
+    }
+    return NULL;
+}
+
+/* 0: the socket went away while waiting for its turn. sb NULL: a descriptor. */
+static int fd_writer_begin(FdWriter *w, const void *key, StradaSocketBuffer *sb) {
+    w->key = NULL;
+    if (!strada_gil_on) return 1;
+    if (__builtin_expect(fd_writers != NULL, 0)) {
+        if (fd_writer_other(key)) {
+            if (sb) shared_handle_retain(sb);
+            while (fd_writer_other(key)) {
+                /* fd_writer_end needs the lock we hold until the wait began */
+                pthread_mutex_lock(&fd_writer_mu);
+                fd_writer_waiting++;
+                cc_blocking_enter();
+                pthread_cond_wait(&fd_writer_cv, &fd_writer_mu);
+                fd_writer_waiting--;
+                cc_blocking_leave_mutex(&fd_writer_mu);
+                pthread_mutex_unlock(&fd_writer_mu);
+            }
+            if (sb && !sock_unretain(sb)) return 0;
+        }
+        for (FdWriter *o = fd_writers; o; o = o->next) if (o->key == key) return 1;  /* begun further out */
+    }
+    w->key = key;
+    w->me = pthread_self();
+    w->next = fd_writers;
+    fd_writers = w;
+    return 1;
+}
+static void fd_writer_end(FdWriter *w) {
+    if (!w->key) return;
+    FdWriter **p = &fd_writers;
+    while (*p && *p != w) p = &(*p)->next;
+    if (*p) *p = w->next;
+    pthread_mutex_lock(&fd_writer_mu);
+    if (fd_writer_waiting > 0) pthread_cond_broadcast(&fd_writer_cv);
+    pthread_mutex_unlock(&fd_writer_mu);
+}
+
+/* Room to send: 1 yes, 0 no (errno), -1 the socket is gone. Looks up a few
+ * times a second, since closing a descriptor does not wake its waiters. */
+static int sock_wait_room(StradaSocketBuffer *sb, int fd) {
+    struct timeval tv = {0, 0};
+    socklen_t tl = sizeof(tv);
+    int64_t left = -1;
+    if (getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, &tl) == 0 && (tv.tv_sec || tv.tv_usec))
+        left = (int64_t)tv.tv_sec * 1000 + (tv.tv_usec + 999) / 1000;
+    int res = 0, err = EAGAIN;
+    shared_handle_retain(sb);
+    for (;;) {
+        struct pollfd p = { fd, POLLOUT, 0 };
+        int slice = left >= 0 && left < 250 ? (int)left : 250;
+        cc_blocking_enter();
+        int r = poll(&p, 1, slice), e = errno;
+        cc_blocking_leave();
+        if (sb->fd != fd) { err = EBADF; break; }
+        if (r > 0) { res = 1; break; }
+        if (r < 0 && e != EINTR) { err = e; break; }
+        if (r == 0 && left >= 0 && (left -= slice) <= 0) break;
+    }
+    if (!sock_unretain(sb)) { res = -1; err = EBADF; }
+    errno = err;
+    return res;
+}
+
+/* All of data, unless it fails. *done: bytes sent. 1 all, 0 error (errno), -1
+ * the socket is gone. own: the bytes stay as they are during a wait. */
+static int sock_send_all(StradaSocketBuffer *sb, const char *data, size_t len, int own, size_t *done) {
+    char *copy = NULL;
+    size_t total = 0;
+    int res = 1, fd = sb->fd, flags = MSG_NOSIGNAL | (strada_gil_on ? MSG_DONTWAIT : 0);
+    while (total < len) {
+        ssize_t n = send(fd, data + total, len - total, flags);
+        if (n > 0) { total += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && (flags & MSG_DONTWAIT)) {
+            int fl = fcntl(fd, F_GETFL, 0);
+            if (fl >= 0 && !(fl & O_NONBLOCK)) {
+                if (!own) {
+                    copy = malloc(len - total);
+                    if (!copy) { flags = MSG_NOSIGNAL; continue; }
+                    memcpy(copy, data + total, len - total);
+                    data = copy - total;
+                    own = 1;
+                }
+                res = sock_wait_room(sb, fd);
+                if (res == 1) continue;
+                break;
+            }
+            errno = EAGAIN;
+        }
+        res = 0;
+        break;
+    }
+    int e = errno;
+    free(copy);
+    errno = e;
+    *done = total;
+    return res;
+}
+
+/* Flush buffered write bytes; preserves unsent tail on partial/EAGAIN send.
+ * 0 done, -1 not everything went out, -2 the socket is gone (sb is freed). */
 static int socket_flush_buffer(StradaSocketBuffer *sb) {
-    if (!sb || sb->write_len == 0) return 0;
-    size_t sent = 0;
-    while (sent < sb->write_len) {
-        ssize_t n = send(sb->fd, sb->write_buf + sent, sb->write_len - sent, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR) continue;
+    if (!sb) return 0;
+    FdWriter w;
+    if (!fd_writer_begin(&w, sb, sb)) return -2;
+    int res = 0;
+    if (sb->write_len > 0) {
+        size_t sent = 0;
+        int r = sock_send_all(sb, sb->write_buf, sb->write_len, 1, &sent);
+        if (r < 0) {
+            res = -2;
+        } else if (r == 1) {
+            sb->write_len = 0;
+        } else {
+            res = -1;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 if (sent > 0) {
                     memmove(sb->write_buf, sb->write_buf + sent, sb->write_len - sent);
                     sb->write_len -= sent;
                 }
-                return -1;
+            } else {
+                sb->write_len = 0;
             }
-            sb->write_len = 0;
-            return -1;
         }
-        if (n == 0) break;
-        sent += (size_t)n;
     }
-    if (sent >= sb->write_len) {
-        sb->write_len = 0;
-        return 0;
-    }
-    if (sent > 0) {
-        memmove(sb->write_buf, sb->write_buf + sent, sb->write_len - sent);
-        sb->write_len -= sent;
-    }
-    return -1;
+    fd_writer_end(&w);
+    return res;
 }
 
-/* Helper: buffered write to socket */
-static void socket_buffered_write(StradaSocketBuffer *sb, const char *data, size_t len) {
-    while (len > 0) {
-        size_t space = STRADA_SOCKET_BUFSIZE - sb->write_len;
-        if (space == 0) {
-            socket_flush_buffer(sb);
-            space = STRADA_SOCKET_BUFSIZE - sb->write_len;
-            if (space == 0) break;
-        }
-        size_t to_copy = (len < space) ? len : space;
-        memcpy(sb->write_buf + sb->write_len, data, to_copy);
-        sb->write_len += to_copy;
-        data += to_copy;
-        len -= to_copy;
+/* print / say of one value to a socket; ownership of str stays outside. str
+ * may be bytes of a value: *owned is set when they had to be copied. */
+static void socket_print(StradaSocketBuffer *sb, const char *str, size_t len, char **owned, int nl) {
+    if (!*owned && strada_gil_on && (len + (size_t)nl > STRADA_SOCKET_BUFSIZE - sb->write_len || fd_writer_other(sb))) {
+        char *c = malloc(len + 1);          /* it may have to wait */
+        if (c) { memcpy(c, str, len); str = *owned = c; }
     }
+    FdWriter w;
+    if (!fd_writer_begin(&w, sb, sb)) return;
+    int flush = nl || (len > 0 && str[len - 1] == '\n'), gone = 0;
+    for (int part = 0; part < 1 + nl && !gone; part++) {
+        const char *data = part ? "\n" : str;
+        size_t left = part ? 1 : len;
+        while (left > 0) {
+            size_t space = STRADA_SOCKET_BUFSIZE - sb->write_len;
+            if (space == 0) {
+                if (socket_flush_buffer(sb) == -2) { gone = 1; break; }
+                space = STRADA_SOCKET_BUFSIZE - sb->write_len;
+                if (space == 0) break;
+            }
+            size_t n = left < space ? left : space;
+            memcpy(sb->write_buf + sb->write_len, data, n);
+            sb->write_len += n;
+            data += n;
+            left -= n;
+        }
+    }
+    if (flush && !gone) socket_flush_buffer(sb);
+    fd_writer_end(&w);
 }
 
 /* Print to filehandle or socket (no newline) */
@@ -10461,7 +10619,8 @@ static void socket_buffered_write(StradaSocketBuffer *sb, const char *data, size
  * Set by perla_init to the IO::Socket::SSL writer. */
 int (*strada_fh_write_hook)(StradaValue *sv, StradaValue *fh) = NULL;
 
-static void strada_print_fh_scalar(StradaValue *sv, StradaValue *fh) {
+/* nl: a newline follows (sockets only: say) */
+static void strada_print_fh_scalar_nl(StradaValue *sv, StradaValue *fh, int nl) {
     if (strada_fh_write_hook && strada_fh_write_hook(sv, fh)) return;
 
     FILE *redir_stream = NULL;
@@ -10495,13 +10654,11 @@ static void strada_print_fh_scalar(StradaValue *sv, StradaValue *fh) {
         fwrite(str, 1, len, fh->value.fh);
         strada_fh_writeback_sync(fh->value.fh);
     } else if (fh->type == STRADA_SOCKET && fh->value.sock) {
-        socket_buffered_write(fh->value.sock, str, len);
-        if (len > 0 && str[len - 1] == '\n') {
-            socket_flush_buffer(fh->value.sock);
-        }
+        socket_print(fh->value.sock, str, len, &owned, nl);
     }
     free(owned);
 }
+static void strada_print_fh_scalar(StradaValue *sv, StradaValue *fh) { strada_print_fh_scalar_nl(sv, fh, 0); }
 
 static void strada_print_fh__g(StradaValue *sv, StradaValue *fh) {
     if (!fh || STRADA_IS_TAGGED_INT(fh)) return;
@@ -10573,6 +10730,10 @@ static void strada_say_fh__g(StradaValue *sv, StradaValue *fh) {
         strada_cleanup_pop_decref(with_nl);
         if (handled) return;
     }
+    if (fh->type == STRADA_SOCKET && !strada_fh_write_hook && (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_ARRAY)) {
+        strada_print_fh_scalar_nl(sv, fh, 1);       /* in one piece */
+        return;
+    }
     strada_print_fh(sv, fh);
     if (strada_fh_write_hook) {
         StradaValue *nl = strada_new_str_len("\n", 1);
@@ -10590,8 +10751,9 @@ static void strada_say_fh__g(StradaValue *sv, StradaValue *fh) {
         fflush(fh->value.fh);
         strada_fh_writeback_sync(fh->value.fh);
     } else if (fh->type == STRADA_SOCKET && fh->value.sock) {
-        socket_buffered_write(fh->value.sock, "\n", 1);
-        socket_flush_buffer(fh->value.sock);
+        char *none = NULL;
+        socket_print(fh->value.sock, "", 0, &none, 1);
+        free(none);
     }
 }
 
@@ -15156,25 +15318,33 @@ StradaValue* strada_socket_accept(StradaValue *sock) {
     return client;
 }
 
+/* owned: the bytes, when the caller allocated them (it frees them) */
+static int socket_send_bytes(StradaSocketBuffer *sb, const char *data, size_t len, char *owned) {
+    char *copy = NULL;
+    if (!owned && strada_gil_on && (sb->write_len > 0 || fd_writer_other(sb))) {
+        copy = malloc(len + 1);             /* something else goes out first */
+        if (copy) { memcpy(copy, data, len); data = copy; }
+    }
+    FdWriter w;
+    size_t total = 0;
+    int r = -1;
+    if (fd_writer_begin(&w, sb, sb)) {
+        /* bytes queued by print()/say() go out first, so order is preserved */
+        if (socket_flush_buffer(sb) != -2) r = sock_send_all(sb, data, len, owned || copy, &total);
+        fd_writer_end(&w);
+    }
+    int e = errno;
+    free(copy);
+    errno = e;
+    return r == 1 || total > 0 ? (int)total : -1;
+}
+
 int strada_socket_send(StradaValue *sock, const char *data) {
     if (!sock || STRADA_IS_TAGGED_INT(sock) || sock->type != STRADA_SOCKET || !sock->value.sock || !data) {
         return -1;
     }
 
-    /* bytes queued by print()/say() go out first, so order is preserved */
-    socket_flush_buffer(sock->value.sock);
-    size_t len = strlen(data);
-    size_t total = 0;
-    while (total < len) {
-        ssize_t sent = send(sock->value.sock->fd, data + total, len - total, MSG_NOSIGNAL);
-        if (sent < 0) {
-            if (errno == EINTR) continue;
-            return total > 0 ? (int)total : -1;
-        }
-        if (sent == 0) break;
-        total += (size_t)sent;
-    }
-    return (int)total;
+    return socket_send_bytes(sock->value.sock, data, strlen(data), NULL);
 }
 
 /* Binary-safe version: uses struct_size to handle embedded NULLs and loops on partial sends */
@@ -15188,21 +15358,11 @@ int strada_socket_send_sv(StradaValue *sock, StradaValue *data) {
     size_t len = 0;
     char *owned = NULL;
     const char *buf = strada_sv_raw_bytes(data, _tb, sizeof(_tb), &len, &owned);
-    socket_flush_buffer(sock->value.sock);   /* earlier print() bytes first */
-    int fd = sock->value.sock->fd;
-    size_t total = 0;
-    while (total < len) {
-        ssize_t sent = send(fd, buf + total, len - total, MSG_NOSIGNAL);
-        if (sent < 0) {
-            if (errno == EINTR) continue;
-            free(owned);
-            return total > 0 ? (int)total : -1;
-        }
-        if (sent == 0) break;
-        total += (size_t)sent;
-    }
+    int sent = socket_send_bytes(sock->value.sock, buf, len, owned);
+    int e = errno;
     free(owned);
-    return (int)total;
+    errno = e;
+    return sent;
 }
 
 StradaValue* strada_socket_recv(StradaValue *sock, int max_len) {
@@ -15272,12 +15432,16 @@ StradaValue* strada_socket_close(StradaValue *sock) {
         /* Flush any pending write data. strada_socket_flush returns an
          * owned undef SV (it is also a user-facing builtin) — discarding
          * it leaked one StradaValue per socket close. */
-        StradaValue *__flush_r = strada_socket_flush(sock);
-        strada_decref(__flush_r);
-        if (sock->value.sock->fd >= 0) {
+        strada_incref(sock);                /* flushing may wait */
+        if (!fd_writer_other(sock->value.sock)) {   /* else: end that thread's wait */
+            StradaValue *__flush_r = strada_socket_flush(sock);
+            strada_decref(__flush_r);
+        }
+        if (sock->type == STRADA_SOCKET && sock->value.sock && sock->value.sock->fd >= 0) {
             close(sock->value.sock->fd);
             sock->value.sock->fd = -1;
         }
+        strada_decref(sock);
     }
     return strada_new_undef();
 }
@@ -15745,12 +15909,44 @@ int strada_udp_sendto(StradaValue *sock, const char *data, int data_len, const c
     } else {
         hints.ai_family = AF_INET;
     }
-    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) {
-        if (res) freeaddrinfo(res);
+    int base_flags = hints.ai_flags;
+    hints.ai_flags |= AI_NUMERICHOST;       /* an address needs no lookup */
+    int gai = getaddrinfo(host, portstr, &hints, &res);
+    char *kept = NULL;
+    if (gai != 0) {
+        /* a name server may take seconds: let other threads run, which may
+         * change the values the host and the bytes came from */
+        hints.ai_flags = base_flags;
+        size_t hl = strlen(host) + 1;
+        kept = strada_gil_on ? malloc(hl + (size_t)data_len + 1) : NULL;
+        if (kept) {
+            memcpy(kept, host, hl);
+            if (data_len > 0) memcpy(kept + hl, data, (size_t)data_len);
+            data = kept + hl;
+            StradaSocketBuffer *sb = sock->value.sock;
+            shared_handle_retain(sb);
+            cc_blocking_enter();
+            gai = getaddrinfo(kept, portstr, &hints, &res);
+            cc_blocking_leave();
+            int same = sb->fd == fd;
+            if (!sock_unretain(sb) || !same) {
+                if (gai == 0 && res) freeaddrinfo(res);
+                free(kept);
+                errno = EBADF;
+                return -1;
+            }
+        } else {
+            gai = getaddrinfo(host, portstr, &hints, &res);
+        }
+    }
+    if (gai != 0 || !res) {
+        if (gai == 0 && res) freeaddrinfo(res);
+        free(kept);
         return -1;
     }
     ssize_t sent = sendto(fd, data ? data : "", (size_t)data_len, 0, res->ai_addr, res->ai_addrlen);
     freeaddrinfo(res);
+    free(kept);
     return (int)sent;
 }
 
@@ -35262,19 +35458,29 @@ StradaValue* strada_write_fd(StradaValue *fd_val, StradaValue *data_val) {
         free(owned);
         return strada_new_int(0);
     }
+    /* a pipe, terminal or socket can be full: other threads run while this
+     * one waits, on a copy of the bytes, and one writer at a time */
+    struct stat st;
+    int wait = strada_gil_on && fstat(fd, &st) == 0 && !S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode);
+    FdWriter w = { NULL, 0, NULL };
+    if (wait && !owned) {
+        owned = malloc(len);
+        if (owned) { memcpy(owned, data, len); data = owned; } else wait = 0;
+    }
+    if (wait) { fd_writer_begin(&w, fd_key(fd), NULL); cc_blocking_enter(); }
     size_t written = 0;
+    int failed = 0;
     while (written < len) {
         ssize_t n = write(fd, data + written, len - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            free(owned);
-            return strada_new_int(written > 0 ? (int64_t)written : -1);
-        }
-        if (n == 0) break;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) failed = errno;
+        if (n <= 0) break;
         written += (size_t)n;
     }
+    if (wait) { cc_blocking_leave(); fd_writer_end(&w); }
     free(owned);
-    return strada_new_int((int64_t)written);
+    if (failed) errno = failed;
+    return strada_new_int(failed && written == 0 ? -1 : (int64_t)written);
 }
 
 StradaValue* strada_read_all_fd(StradaValue *fd_val) {
@@ -45855,6 +46061,7 @@ StradaValue* strada_socket_try_send(StradaValue *sock, StradaValue *data) {
     if (!sock || STRADA_IS_TAGGED_INT(sock) || sock->type != STRADA_SOCKET || !sock->value.sock)
         return strada_new_int(-1);
     if (!data) return strada_new_int(0);
+    if (fd_writers && fd_writer_other(sock->value.sock)) return strada_new_int(0);   /* in the middle of a message */
     if (!STRADA_IS_TAGGED_INT(data) && data->type == STRADA_STR && data->value.pv
         && !SV_NEEDS_STR_DISPATCH(data)) {
         size_t len = STRADA_STR_BYTELEN(data);

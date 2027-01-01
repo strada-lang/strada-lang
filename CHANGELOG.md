@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Threads: writing to a socket or `core::write_fd`, and every `ssl::` call,
+  let other threads run while they wait.** One client that did not read, or a
+  slow TLS server, stopped the whole program. Messages of several threads to
+  one connection stay whole. `ssl::try_read` / `try_write` no longer wait on a
+  connection made by `ssl::connect` or `ssl::accept`.
 - **`core::regex_jit_after(N)`**: a pattern gets machine code at its `N`th use
   in a thread; 1 means at the first. The default is 16, now counted exactly
   (it was the 17th use).

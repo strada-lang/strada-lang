@@ -257,6 +257,8 @@ typedef struct {
     int wait_ms_set; /* 0 = use the process default (ssl::set_default_timeout) */
     int last_timed_out; /* 1 if last read/wait gave up due to timeout */
     int unanswered; /* 1: written since the last read (see ssl_linger) */
+    int waits; /* 1: a connection made by connect / accept, whose calls wait */
+    int writing; /* 1: a thread is in the middle of ssl_write_all_retry */
 } SSLConnection;
 
 typedef struct {
@@ -419,84 +421,96 @@ static const char *ssl_extract_bytes(StradaValue *sv, size_t *out_len, StradaVal
  * connection: ssl::set_default_timeout / ssl::set_timeout. */
 static int ssl_default_wait_ms = 5000;
 
-static void ssl_apply_sock_timeout(SSLConnection *c) {
-    if (!c || c->socket_fd < 0) return;
-    int wait_ms = c->wait_ms_set ? c->wait_ms : ssl_default_wait_ms;
-    struct timeval tv;
-    if (wait_ms < 0) {
-        tv.tv_sec = 0;
-        tv.tv_usec = 0;
-    } else if (wait_ms == 0) {
-        tv.tv_sec = 0;
-        tv.tv_usec = 1;
-    } else {
-        tv.tv_sec = wait_ms / 1000;
-        tv.tv_usec = (wait_ms % 1000) * 1000;
-    }
-    setsockopt(c->socket_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(c->socket_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+/* Threads. Every descriptor is non-blocking, so an OpenSSL call never waits
+ * and always runs under the interpreter lock: one thread at a time uses a
+ * connection's SSL object. Waiting for the peer happens in ssl_wait_want,
+ * with the lock handed over. Another thread may close the connection
+ * meanwhile: its memory may be used after a wait only when ssl_still(c, h). */
+static int ssl_still(SSLConnection *c, int64_t h) { return h == 0 || ssl_handle_lookup(h) == c; }
+
+static int64_t ssl_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* Wait for the fd to become ready after SSL_ERROR_WANT_READ/WRITE.
- * Returns 1 if the caller should retry the SSL call, 0 if it should give up:
- *   - blocking fd: WANT_* only happens when SO_RCVTIMEO/SO_SNDTIMEO already
- *     expired in the kernel, so give up at once (the caller's timeout);
- *   - non-blocking fd: poll for up to the connection's wait limit (default
- *     5000 ms); give up on timeout or poll error. Without this bound a
- *     silent peer hung read() forever. */
-static int ssl_wait_want(SSLConnection *c, int err) {
+/* Wait for the fd to become ready after SSL_ERROR_WANT_READ/WRITE, up to
+ * the connection's wait limit (default 5000 ms). 1: call again; 0: give up
+ * (timeout, error); -1: the connection was closed meanwhile, c is gone.
+ * h: its handle, 0 when no other thread can know it yet. Looks a few times a
+ * second, since closing a descriptor does not wake who waits for it. */
+static int ssl_wait_want(SSLConnection *c, int64_t h, int err) {
     if (!c || c->socket_fd < 0) return 0;
-    int fl = fcntl(c->socket_fd, F_GETFL, 0);
-    if (fl < 0 || !(fl & O_NONBLOCK)) {
-        if (fl >= 0) c->last_timed_out = 1;
-        return 0;
-    }
     int wait_ms = c->wait_ms_set ? c->wait_ms : ssl_default_wait_ms;
     if (wait_ms == 0) {
         c->last_timed_out = 1;
         return 0;
     }
-    if (wait_ms < 0) wait_ms = -1;   /* poll(): infinite */
-    struct pollfd pfd;
-    pfd.fd = c->socket_fd;
-    pfd.events = (err == SSL_ERROR_WANT_WRITE) ? POLLOUT : POLLIN;
-    pfd.revents = 0;
-    int r;
-    do {
-        r = poll(&pfd, 1, wait_ms);
-    } while (r < 0 && errno == EINTR);
-    if (r == 0) {
-        c->last_timed_out = 1;
-        return 0;
+    int fd = c->socket_fd;
+    int64_t end = wait_ms < 0 ? 0 : ssl_now_ms() + wait_ms;
+    for (;;) {
+        int64_t left = wait_ms < 0 ? 250 : end - ssl_now_ms();
+        if (left <= 0) {
+            c->last_timed_out = 1;
+            return 0;
+        }
+        struct pollfd pfd = { fd, (err == SSL_ERROR_WANT_WRITE) ? POLLOUT : POLLIN, 0 };
+        strada_gil_release();
+        int r = poll(&pfd, 1, left < 250 ? (int)left : 250);
+        int e = errno;
+        strada_gil_acquire();
+        if (!ssl_still(c, h)) return -1;
+        if (r > 0 || (c->ssl && SSL_pending(c->ssl) > 0)) return 1;
+        if (r < 0 && e != EINTR) return 0;
     }
-    return r > 0 ? 1 : 0;
 }
 
-static int ssl_read_retry(SSLConnection *c, char *buf, int max_len) {
-    if (c) c->last_timed_out = 0;
+/* -2: the connection was closed by another thread (c is gone) */
+static int ssl_read_retry(SSLConnection *c, int64_t h, char *buf, int max_len) {
+    c->last_timed_out = 0;
     for (;;) {
+        ERR_clear_error();
         int n = SSL_read(c->ssl, buf, max_len);
         if (n > 0) { c->unanswered = 0; return n; }
         int err = SSL_get_error(c->ssl, n);
         if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-            if (!ssl_wait_want(c, err)) return n;
+            int w = ssl_wait_want(c, h, err);
+            if (w < 0) return -2;
+            if (w == 0) return n;
             continue;
         }
         if (err == SSL_ERROR_SYSCALL) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
-                if (c) c->last_timed_out = 1;
-            }
+            if (errno == ETIMEDOUT) c->last_timed_out = 1;
         }
         return n;
     }
 }
 
-static int64_t ssl_write_all_retry(SSLConnection *c, const char *data, size_t len) {
+/* Messages of several threads do not mix, and OpenSSL wants a write that
+ * had to wait repeated with the same bytes: one thread writes at a time. */
+static int64_t ssl_write_all_retry(SSLConnection *c, int64_t h, const char *data, size_t len) {
     size_t total = 0;
+    char *copy = NULL;
+    while (c->writing) {
+        if (!copy) {                       /* another thread may change the value */
+            copy = malloc(len);
+            if (!copy) return -1;
+            memcpy(copy, data, len);
+            data = copy;
+        }
+        struct timespec ms = { 0, 2000000 };
+        strada_gil_release();
+        nanosleep(&ms, NULL);
+        strada_gil_acquire();
+        if (!ssl_still(c, h)) { free(copy); return -1; }
+    }
+    c->writing = 1;
+    int gone = 0;
     while (total < len) {
         size_t chunk = len - total;
         if (chunk > 0x40000000UL) chunk = 0x40000000UL;
+        ERR_clear_error();
         int n = SSL_write(c->ssl, data + total, (int)chunk);
         if (n > 0) {
             c->unanswered = 1;
@@ -505,13 +519,42 @@ static int64_t ssl_write_all_retry(SSLConnection *c, const char *data, size_t le
         }
         int err = SSL_get_error(c->ssl, n);
         if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-            if (!ssl_wait_want(c, err)) return total > 0 ? (int64_t)total : -1;
-            continue;
+            if (!copy) {
+                copy = malloc(len - total);
+                if (!copy) break;
+                memcpy(copy, data + total, len - total);
+                data = copy - total;
+                SSL_set_mode(c->ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+            }
+            int w = ssl_wait_want(c, h, err);
+            if (w > 0) continue;
+            gone = w < 0;
+            break;
         }
         if (err == SSL_ERROR_SYSCALL && errno == EINTR) continue;
-        return total > 0 ? (int64_t)total : -1;
+        break;
     }
-    return (int64_t)total;
+    if (!gone) c->writing = 0;
+    free(copy);
+    return total > 0 ? (int64_t)total : -1;
+}
+
+/* The handshake of a connection no other thread knows yet */
+static int ssl_handshake_wait(SSLConnection *c) {
+    for (;;) {
+        ERR_clear_error();
+        int r = SSL_do_handshake(c->ssl);
+        if (r == 1) return 1;
+        int err = SSL_get_error(c->ssl, r);
+        if (err == SSL_ERROR_SYSCALL && errno == EINTR) continue;
+        if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return 0;
+        if (ssl_wait_want(c, 0, err) != 1) return 0;
+    }
+}
+
+static void ssl_set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
 /* Before a client closes a connection it wrote to without reading an answer:
@@ -519,11 +562,9 @@ static int64_t ssl_write_all_retry(SSLConnection *c, const char *data, size_t le
  * TLS 1.3). Closing a socket that holds such data makes the system send a
  * reset, and the server then loses what it has not read yet. So this side
  * ends its half, and what arrives is read until the server closes too, for
- * two seconds at most. A socket that does not block is not waited for. */
-static void ssl_linger(int fd) {
+ * two seconds at most. Only for connections whose calls wait (c->waits). */
+static void ssl_linger(int fd, int wait) {
     char junk[4096];
-    int fl = fcntl(fd, F_GETFL, 0);
-    int wait = (fl >= 0 && !(fl & O_NONBLOCK));
     struct timespec a, b;
     if (shutdown(fd, SHUT_WR) != 0) return;
     clock_gettime(CLOCK_MONOTONIC, &a);
@@ -602,6 +643,7 @@ func connect_impl(str $host, int $port, int $verify) int {
             hints.ai_socktype = SOCK_STREAM;
 
             int sock_fd = -1;
+            strada_gil_release();      /* nothing below touches a Strada value */
             if (getaddrinfo(clean_host, port_buf, &hints, &res) == 0 && res) {
                 int timeout_ms = ssl_default_wait_ms;
                 for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
@@ -630,7 +672,6 @@ func connect_impl(str $host, int $port, int $verify) int {
                                 }
                             }
                         }
-                        fcntl(fd, F_SETFL, fl);
                     } else {
                         if (connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) ok = 1;
                     }
@@ -642,6 +683,7 @@ func connect_impl(str $host, int $port, int $verify) int {
                 }
                 freeaddrinfo(res);
             }
+            strada_gil_acquire();
 
             if (sock_fd >= 0) {
                 SSLConnection *conn = malloc(sizeof(SSLConnection));
@@ -651,7 +693,8 @@ func connect_impl(str $host, int $port, int $verify) int {
                     memset(conn, 0, sizeof(SSLConnection));
                     conn->is_server = 0;
                     conn->socket_fd = sock_fd;
-                    ssl_apply_sock_timeout(conn);
+                    conn->waits = 1;
+                    ssl_set_nonblock(sock_fd);
 
                     const SSL_METHOD *method = TLS_client_method();
                     conn->ctx = SSL_CTX_new(method);
@@ -672,8 +715,9 @@ func connect_impl(str $host, int $port, int $verify) int {
                             free(conn);
                         } else {
                             SSL_set_fd(conn->ssl, conn->socket_fd);
+                            SSL_set_connect_state(conn->ssl);
                             if (!ssl_bind_host_and_verify(conn->ssl, clean_host, do_verify) ||
-                                SSL_connect(conn->ssl) <= 0) {
+                                !ssl_handshake_wait(conn)) {
                                 SSL_free(conn->ssl);
                                 close(conn->socket_fd);
                                 SSL_CTX_free(conn->ctx);
@@ -851,8 +895,15 @@ func accept(int $server) int {
         if (server_conn && server_conn->is_server) {
             struct sockaddr_in client_addr;
             socklen_t addr_len = sizeof(client_addr);
-            int client_fd = accept(server_conn->socket_fd, (struct sockaddr*)&client_addr, &addr_len); strada_cloexec_fd(client_fd);
-            if (client_fd >= 0) {
+            int64_t sh = strada_to_int(server);
+            int listen_fd = server_conn->socket_fd;
+            strada_gil_release();
+            int client_fd = accept(listen_fd, (struct sockaddr*)&client_addr, &addr_len);
+            strada_gil_acquire();
+            strada_cloexec_fd(client_fd);
+            if (client_fd >= 0 && !ssl_still(server_conn, sh)) {
+                close(client_fd);         /* the server was closed meanwhile */
+            } else if (client_fd >= 0) {
                 SSLConnection *conn = malloc(sizeof(SSLConnection));
                 if (!conn) {
                     close(client_fd);
@@ -861,14 +912,16 @@ func accept(int $server) int {
                     conn->socket_fd = client_fd;
                     conn->ctx = NULL; /* owned by server_conn */
                     conn->is_server = 0;
-                    ssl_apply_sock_timeout(conn);
+                    conn->waits = 1;
+                    ssl_set_nonblock(client_fd);
                     conn->ssl = SSL_new(server_conn->ctx);
                     if (!conn->ssl) {
                         close(client_fd);
                         free(conn);
                     } else {
                         SSL_set_fd(conn->ssl, client_fd);
-                        if (SSL_accept(conn->ssl) <= 0) {
+                        SSL_set_accept_state(conn->ssl);
+                        if (!ssl_handshake_wait(conn)) {
                             SSL_free(conn->ssl);
                             close(client_fd);
                             free(conn);
@@ -898,7 +951,7 @@ func read(int $conn, int $max_len) str {
                 buffer = malloc((size_t)max + 1);
             }
             if (buffer) {
-                int n = ssl_read_retry(c, buffer, max);
+                int n = ssl_read_retry(c, strada_to_int(conn), buffer, max);
                 if (n > 0) {
                     buffer[n] = '\0';
                     strada_decref(result);
@@ -925,7 +978,7 @@ func readline(int $conn, int $max_len) str {
                 int64_t pos = 0;
                 char ch;
                 while (pos < max64) {
-                    int n = ssl_read_retry(c, &ch, 1);
+                    int n = ssl_read_retry(c, strada_to_int(conn), &ch, 1);
                     if (n <= 0) break;
                     if ((size_t)(pos + 2) > cap) {
                         if (cap > SIZE_MAX / 2) break;
@@ -960,7 +1013,7 @@ func write(int $conn, str $data) int {
             size_t len = 0;
             StradaValue *owned = NULL;
             const char *data_str = ssl_extract_bytes(data, &len, &owned);
-            int64_t written = (len == 0) ? 0 : ssl_write_all_retry(c, data_str, len);
+            int64_t written = (len == 0) ? 0 : ssl_write_all_retry(c, strada_to_int(conn), data_str, len);
             if (owned) strada_decref(owned);
             strada_decref(result);
             result = strada_new_int(written);
@@ -984,7 +1037,7 @@ func read_binary(int $conn, int $max_len) str {
                 buffer = malloc((size_t)max + 1);
             }
             if (buffer) {
-                int n = ssl_read_retry(c, buffer, max);
+                int n = ssl_read_retry(c, strada_to_int(conn), buffer, max);
                 if (n > 0) {
                     strada_decref(result);
                     result = strada_new_str_len(buffer, (size_t)n);
@@ -1009,7 +1062,7 @@ func write_binary(int $conn, str $data) int {
             size_t len = 0;
             StradaValue *owned = NULL;
             const char *data_str = ssl_extract_bytes(data, &len, &owned);
-            int64_t written = (len == 0) ? 0 : ssl_write_all_retry(c, data_str, len);
+            int64_t written = (len == 0) ? 0 : ssl_write_all_retry(c, strada_to_int(conn), data_str, len);
             if (owned) strada_decref(owned);
             strada_decref(result);
             result = strada_new_int(written);
@@ -1031,7 +1084,6 @@ func set_timeout(int $conn, int $ms) int {
             if (v < 0) v = -1;
             c->wait_ms = (int)v;
             c->wait_ms_set = 1;
-            ssl_apply_sock_timeout(c);
             strada_decref(result);
             result = strada_new_int(1);
         }
@@ -1062,13 +1114,18 @@ func close(int $conn) void {
             int linger = 0;
             if (c->ssl) {
                 linger = c->unanswered && !SSL_is_server(c->ssl) && !(SSL_get_shutdown(c->ssl) & SSL_RECEIVED_SHUTDOWN);
-                SSL_shutdown(c->ssl);
+                ERR_clear_error();
+                for (;;) {                 /* the goodbye goes behind what was sent before */
+                    int r = SSL_shutdown(c->ssl);
+                    if (r >= 0 || !c->waits || SSL_get_error(c->ssl, r) != SSL_ERROR_WANT_WRITE) break;
+                    if (ssl_wait_want(c, 0, SSL_ERROR_WANT_WRITE) != 1) break;
+                }
                 SSL_free(c->ssl);
             }
             if (c->socket_fd >= 0 && !c->borrowed_fd) {
                 if (linger) {
                     strada_gil_release();
-                    ssl_linger(c->socket_fd);
+                    ssl_linger(c->socket_fd, c->waits);
                     strada_gil_acquire();
                 }
                 close(c->socket_fd);
@@ -1339,6 +1396,7 @@ func handshake_step(int $conn) int {
     __C__ {
         SSLConnection *c = ssl_handle_lookup(strada_to_int(conn));
         if (c && c->ssl) {
+            ERR_clear_error();
             int r = SSL_do_handshake(c->ssl);
             int code = -1;
             if (r == 1) {
@@ -1390,6 +1448,7 @@ func try_read(int $conn, int $max_len) str {
                 strada_decref(result);
                 result = strada_new_str("");
             } else {
+                ERR_clear_error();
                 int n = SSL_read(c->ssl, buffer, max);
                 if (n > 0) {
                     c->unanswered = 0;
@@ -1423,12 +1482,14 @@ func try_write(int $conn, str $data) int {
             size_t len = 0;
             StradaValue *owned = NULL;
             const char *bytes = ssl_extract_bytes(data, &len, &owned);
-            if (len == 0) {
+            if (len == 0 || c->writing) {     /* another thread is in the middle of a message */
+                if (len > 0) c->last_want = 2;
                 if (owned) strada_decref(owned);
                 strada_decref(result);
                 result = strada_new_int(0);
             } else {
                 size_t chunk = len > (size_t)INT_MAX ? (size_t)INT_MAX : len;
+                ERR_clear_error();
                 int n = SSL_write(c->ssl, bytes, (int)chunk);
                 if (owned) strada_decref(owned);
                 if (n > 0) {

@@ -4097,6 +4097,17 @@ static void vm_worker_leave_safe(VM *vm, int prev_safe) {
     vm_worker_enter_active(vm);
 }
 
+/* print / say to a runtime handle, which may wait for a slow reader: the
+ * caller keeps no VM value of its own. Takes sv. */
+static __attribute__((noinline)) void vm_print_native(VM *vm, StradaValue *sv, StradaValue *fh, int nl) {
+    strada_incref(fh);
+    int ps = vm_worker_enter_safe(vm);
+    if (nl) strada_say_fh(sv, fh); else strada_print_fh(sv, fh);
+    vm_worker_leave_safe(vm, ps);
+    strada_decref(sv);
+    strada_decref(fh);
+}
+
 /* Hand the interpreter lock (STRADA_GIL) to a waiting thread. A worker
  * counts as GC-safe while it waits, so the root's stop-the-world does not
  * wait for a thread that cannot run. The caller has synced frame->ip and
@@ -13536,8 +13547,10 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (pfh) pfp = (FILE*)pfh->fp;
             if (pnfh) {
                 StradaValue *psv = vm_to_sv(pres);
-                strada_print_fh(psv, pnfh);
-                strada_decref(psv);
+                vm_val_free(&pres); pres = VM_UNDEF_VAL;
+                vm->stack_top = sp;
+                vm_print_native(vm, psv, pnfh, 0);
+                stack = vm->stack; RELOAD();
             } else if (pfp) {
                 vm_write_val(pfp, pres, 0);
             }
@@ -15052,8 +15065,18 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             strada_decref(sock); strada_decref(data);
             break;
         }
-        case BUILTIN_CORE_SOCKET_CLOSE: RT_VOID_1_SV(strada_socket_close); break;
-        case BUILTIN_CORE_SOCKET_FLUSH: RT_VOID_1_SV(strada_socket_flush); break;
+        case BUILTIN_CORE_SOCKET_CLOSE:
+        case BUILTIN_CORE_SOCKET_FLUSH: {       /* what is buffered may have to wait */
+            StradaValue *sock = vm_to_sv(args[0]);
+            vm->stack_top = sp;
+            int _ps = vm_worker_enter_safe(vm);
+            StradaValue *r = bid == BUILTIN_CORE_SOCKET_CLOSE ? strada_socket_close(sock) : strada_socket_flush(sock);
+            vm_worker_leave_safe(vm, _ps);
+            stack = vm->stack; RELOAD();
+            strada_decref(r); strada_decref(sock);
+            SP_PUSH(VM_UNDEF_VAL);
+            break;
+        }
         case BUILTIN_CORE_SOCKET_SELECT: {
             StradaValue *socks = vm_to_sv(args[0]);
             int ms = (int)vm_to_int(args[1]);
@@ -15105,7 +15128,11 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             const char *data = vm_bytes_view(args[1], dbuf, sizeof(dbuf), &dlen);
             const char *host = vm_to_cstr(args[2], hbuf, 256);
             int port = (int)vm_to_int(args[3]);
+            vm->stack_top = sp;
+            int _ps = vm_worker_enter_safe(vm);
             int r = strada_udp_sendto(sock, data, (int)dlen, host, port);
+            vm_worker_leave_safe(vm, _ps);
+            stack = vm->stack; RELOAD();
             SP_PUSH(VM_MAKE_INT(r)); strada_decref(sock);
             break;
         }
@@ -16989,7 +17016,11 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (argc >= 2) {
                 StradaValue *sv0 = vm_to_sv(args[0]);
                 StradaValue *sv1 = vm_to_sv(args[1]);
+                vm->stack_top = sp;
+                int _ps = vm_worker_enter_safe(vm);
                 StradaValue *r = strada_write_fd(sv0, sv1);
+                vm_worker_leave_safe(vm, _ps);
+                stack = vm->stack; RELOAD();
                 strada_decref(sv0);
                 strada_decref(sv1);
                 SP_PUSH(r ? sv_to_vm(r) : VM_MAKE_INT(-1));
@@ -24122,10 +24153,14 @@ L_resume_frame_ready:;
             StradaValue *ssv = vm_to_sv(str);
             if (nfh && !STRADA_IS_TAGGED_INT(nfh)
                 && (nfh->type == STRADA_SOCKET || nfh->type == STRADA_FILEHANDLE)) {
-                strada_say_fh(ssv, nfh);
+                vm_val_free(&str); str = VM_UNDEF_VAL;
+                frame->ip = ip; vm->stack_top = sp;
+                vm_print_native(vm, ssv, nfh, 1);
+                stack = vm->stack; RELOAD();
+            } else {
+                strada_decref(ssv);
+                vm_val_free(&str);
             }
-            strada_decref(ssv);
-            vm_val_free(&str);
         } else {
             /* `say(A, B)` where A is not a handle: both are data for stdout
              * (the compiled backend decides at run time the same way) */
@@ -24190,10 +24225,14 @@ L_resume_frame_ready:;
             StradaValue *ssv = vm_to_sv(str);
             if (nfh && !STRADA_IS_TAGGED_INT(nfh)
                 && (nfh->type == STRADA_SOCKET || nfh->type == STRADA_FILEHANDLE)) {
-                strada_print_fh(ssv, nfh);
+                vm_val_free(&str); str = VM_UNDEF_VAL;
+                frame->ip = ip; vm->stack_top = sp;
+                vm_print_native(vm, ssv, nfh, 0);
+                stack = vm->stack; RELOAD();
+            } else {
+                strada_decref(ssv);
+                vm_val_free(&str);
             }
-            strada_decref(ssv);
-            vm_val_free(&str);
         } else {
             /* `print(A, B)` where A is not a handle: both are data for stdout
              * (the compiled backend decides at run time the same way) */

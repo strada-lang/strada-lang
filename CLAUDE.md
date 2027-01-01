@@ -2469,8 +2469,8 @@ runs Strada code. Runtime only (`strada_gil_*` / `gil_*` in strada_runtime.c):
   (another thread may have closed it; `fclose` waits for the stream lock).
   The file-kind answer is cached per thread while the stream has buffered
   input (glibc); one `fstat` per line made threaded file reads 4.5x slower.
-  Still holding the lock: writes (a full pipe or socket), `close` of a pipe
-  from a destructor, and C library calls in `__C__` blocks (DBI queries, TLS)
+  Still holding the lock: `print` to a full pipe, `close` of a pipe
+  from a destructor, and C library calls in `__C__` blocks
   unless they use `strada_gil_release()`/`strada_gil_acquire()`.
 - **VM and blocking calls.** The VM's own blocking builtins (qx, system,
   poll, usleep, nanosleep, waitpid, pclose, pipe `getline`) release the lock
@@ -6477,6 +6477,18 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   the shared undef of a missing element comes back unchanged, as in the VM (compiled
   code crashed). `strada_ensure_meta` gives NULL for such a value: test its result
   unless the value was just made. Test `bless_shared_value`.
+
+- **Waiting to write hands the lock over (2027-01-01)**: a send never blocks while
+  the lock is held; only the wait for room (`sock_wait_room`) is without it, so
+  after one everything is looked at again (socket closed, last reference gone,
+  the value's bytes: copied before the first wait). `FdWriter` keeps the
+  messages of several threads apart; no Strada code may run between
+  `fd_writer_begin` and `fd_writer_end` (a throw would skip the end). lib/ssl the
+  same way: all its descriptors are non-blocking and only `ssl_wait_want`
+  waits; afterwards use the connection only if `ssl_still(c, h)`, and call
+  `ERR_clear_error()` before each OpenSSL operation. Still with the lock: `say` /
+  `print` to a full pipe (a `FILE*`), and what a dropped socket still had buffered.
+  Tests: `gil_blocking_writes`, `t/ssl_close_test/threads_wait.strada`.
 
 ### Stack Traces and Introspection
 
