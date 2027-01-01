@@ -1,0 +1,83 @@
+# EXPECT: print ok | say ok | printf ok | fputs ok | fwrite ok | flush ok | read ok | fifo ok 3 | lines 400 | close waits 1 | long ok | exit
+# print / say / printf and the core:: writes to a pipe whose reader is slow, a
+# FIFO and long files kept the interpreter lock: every other thread stood still
+# until the reader went on. They wait without it now; what several threads say
+# stays whole, and a close waits for a write in progress. Runs compiled and in
+# the VM.
+my array @out = ();
+my str $dir = core::mkdtemp("/tmp/strada_gbf_XXXXXX");
+
+func others_run(str $name, scalar $work) void {
+    my int $done = 0;
+    my scalar $t = thread::create(func () { $work->(); $done = 1; });
+    my int $n = 0;
+    my int $end = core::mono_ms() + 200;
+    while (core::mono_ms() < $end) { $n++; core::usleep(1000); }
+    my int $busy = $done == 0;
+    thread::join($t);
+    push(@out, $name . " " . ($n > 15 && $busy ? "ok" : "stalled ${n} ${busy}"));
+}
+func slow(str $name, scalar $work) void {
+    my scalar $p = core::popen("sleep 0.5; cat > /dev/null", "w");
+    others_run($name, func () { $work->($p); });
+    core::pclose($p);
+}
+
+func main() int {
+    my str $big = "x" x 300000;
+    slow("print", func ($p) { print($p, $big); });
+    slow("say", func ($p) { say($p, $big); });
+    slow("printf", func ($p) { printf($p, "%s-%d\n", $big, 1); });
+    slow("fputs", func ($p) { core::fputs($big, $p); });
+    slow("fwrite", func ($p) { core::fwrite($p, $big); });
+    slow("flush", func ($p) { core::fwrite($p, "y" x 100); core::spew_fh($p, $big); core::flush($p); });
+    my scalar $r = core::popen("sleep 0.5; echo hello", "r");
+    others_run("read", func () { core::fread($r, 100); });
+    core::pclose($r);
+
+    core::mkfifo("${dir}/f", 0600);
+    my str $got = "";
+    my scalar $w = thread::create(func () { core::usleep(400000); core::spew("${dir}/f", "abc"); });
+    others_run("fifo", func () { $got = core::slurp("${dir}/f"); });
+    $out[-1] .= " " . length($got);
+    thread::join($w);
+
+    # four threads, 100 lines each, to a reader that starts late
+    my scalar $p = core::popen("sleep 0.2; cat > ${dir}/lines", "w");
+    my array @t = ();
+    foreach my str $c ("a", "b", "c", "d") {
+        push(@t, thread::create(func () { for (my int $i = 0; $i < 100; $i++) { say($p, $c x (9000 + $i)); } }));
+    }
+    foreach my scalar $j (@t) { thread::join($j); }
+    core::pclose($p);
+    my int $whole = 0;
+    foreach my str $l (split("\n", core::slurp("${dir}/lines"))) {
+        if (length($l) >= 9000 && $l eq substr($l, 0, 1) x length($l)) { $whole++; }
+    }
+    push(@out, "lines ${whole}");
+
+    # closed by one thread while another writes: the write ends first
+    $p = core::popen("sleep 0.2; cat > ${dir}/closed", "w");
+    my scalar $t = thread::create(func () { print($p, $big); });
+    core::usleep(50000);
+    core::close($p);
+    thread::join($t);
+    print($p, "nothing");
+    core::usleep(100000);
+    push(@out, "close waits " . (length(core::slurp("${dir}/closed")) == 300000));
+
+    # long files: the right bytes, also when the value changes meanwhile
+    my str $long = "0123456789" x 2000000;
+    $t = thread::create(func () { core::spew("${dir}/long", $long); });
+    core::usleep(1000);
+    $long .= "changed";
+    thread::join($t);
+    my str $back = core::slurp("${dir}/long");
+    push(@out, "long " . (substr($back, 0, 20000000) eq "0123456789" x 2000000 ? "ok" : "wrong"));
+    foreach my str $n ("f", "lines", "closed", "long") { core::unlink("${dir}/${n}"); }
+    core::rmdir($dir);
+
+    push(@out, "exit");
+    say(join(" | ", @out));
+    return 0;
+}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Threads: printing to a pipe or terminal, and reading or writing long files,
+  let other threads run** while they wait (`print`, `say`, `printf`,
+  `core::fwrite`, `fputs`, `flush`, `close`, `slurp`, `spew`, `fread`). One slow
+  reader stopped the whole program.
+- **`strada-interp`**: a handle closed with `core::pclose` while another thread
+  printed to it could crash the program.
 - **`Parallel::Fork`: a job and its parent can talk while it runs**:
   `$job->send($value)` / `$job->recv()`, and `Parallel::Fork::send` / `recv` in
   the child, for workers that stay and are given their work piece by piece.

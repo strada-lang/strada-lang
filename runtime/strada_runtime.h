@@ -1118,6 +1118,15 @@ void strada_set_exit_task_wait_ms(long ms); /* build option --exit-task-wait-ms 
 int strada_gil_configure(int enabled, long interval_us);
 StradaValue *strada_gil_info(void);
 int strada_gil_file_blocks(FILE *fp);  /* lock on and fp is a pipe/terminal/socket: a read may block */
+extern int strada_gil_on;              /* the interpreter lock is on and in use */
+/* Writing to a FILE* without holding the lock (strada_runtime.c, "Writing to a
+ * FILE*"); how: 1 a newline follows, 2 flush. Only with strada_gil_on. */
+int strada_fp_waits(FILE *fp, size_t len, int how);
+size_t strada_fp_write_wait(FILE *fp, void *const *home, const char *s, size_t len, int how, int own, int *ok);
+void strada_fp_close_wait(FILE *fp);
+void strada_fp_closed(void);           /* call when a stream a handle named is closed */
+char *strada_fp_read(FILE *fp, void *const *home, int64_t n, size_t *got, const char **err);
+void strada_flush_all(void);           /* fflush(NULL) */
 void strada_gil_yield_slow(void);
 extern int strada_gil_drop_request;
 static inline void strada_gil_poll(void) {

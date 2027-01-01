@@ -2475,7 +2475,7 @@ runs Strada code. Runtime only (`strada_gil_*` / `gil_*` in strada_runtime.c):
   (another thread may have closed it; `fclose` waits for the stream lock).
   The file-kind answer is cached per thread while the stream has buffered
   input (glibc); one `fstat` per line made threaded file reads 4.5x slower.
-  Still holding the lock: `print` to a full pipe, `close` of a pipe
+  Still holding the lock: `close` of a pipe
   from a destructor, and C library calls in `__C__` blocks
   unless they use `strada_gil_release()`/`strada_gil_acquire()`.
 - **VM and blocking calls.** The VM's own blocking builtins (qx, system,
@@ -6492,9 +6492,18 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `fd_writer_begin` and `fd_writer_end` (a throw would skip the end). lib/ssl the
   same way: all its descriptors are non-blocking and only `ssl_wait_want`
   waits; afterwards use the connection only if `ssl_still(c, h)`, and call
-  `ERR_clear_error()` before each OpenSSL operation. Still with the lock: `say` /
-  `print` to a full pipe (a `FILE*`), and what a dropped socket still had buffered.
+  `ERR_clear_error()` before each OpenSSL operation. Still with the lock: what a
+  dropped socket or handle still had buffered.
   Tests: `gil_blocking_writes`, `t/ssl_close_test/threads_wait.strada`.
+- **Writing to a `FILE*` (2027-01-01)**: new code that prints uses `fp_out` /
+  `fp_put_shared` (runtime) or `vm_write_shared` (VM), never `fwrite` on a handle.
+  They keep the lock unless `strada_fp_waits` says that the call may take long;
+  one thread at a time is inside stdio per stream (`FdWriter` keyed by the
+  `FILE*`), since stdio's own lock would be waited for while holding ours. A
+  close empties the handle FIRST, then calls `strada_fp_close_wait` and
+  `strada_fp_closed`. `strada_flush_all`, not `fflush(NULL)`: that waits for a
+  stream another thread is stuck in. Tests: `gil_blocking_files`,
+  `gil_handles_closed_by_others`.
 
 ### Stack Traces and Introspection
 

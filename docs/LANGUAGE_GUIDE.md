@@ -3094,8 +3094,9 @@ thread::mutex_destroy($mutex);
   Without the lock such writes crashed the process.
 - **The lock changes hands** whenever a thread waits (`sleep`, `thread::join`,
   `await`, channel `recv`/`send`, mutex and condition waits, socket `accept`,
-  `connect`, `recv` and `send`, `say` to a socket, `core::write_fd`, TLS
-  (`ssl::`, `IO::Socket::SSL`), database queries, reads from pipes and terminals, `system`, `qx`,
+  `connect`, `recv` and `send`, `core::write_fd`, TLS
+  (`ssl::`, `IO::Socket::SSL`), database queries, reading from and printing to
+  sockets, pipes and terminals, files of 64 KB or more read or written at once, `system`, `qx`,
   `waitpid`, `flock`, `poll`/`select`/`epoll_wait`, DNS lookups) and, for a
   busy thread, inside its loops once another thread has waited about 5 ms.
 - **What it costs.** CPU-bound threads take turns instead of running in
@@ -3109,13 +3110,14 @@ thread::mutex_destroy($mutex);
   interleave with another thread. Hold a `thread::mutex_lock` (or
   `async::lock`) around read-modify-write sequences, or use `async::atomic`.
 - **Limits.** A tight arithmetic loop that calls nothing, and recursion with
-  no loop, keep the lock until they finish. So does a thread whose `say` or
-  `print` to a pipe (`core::popen`, STDOUT into another program) waits for a
-  slow reader, and one inside a C library call; C code can bracket long work with
+  no loop, keep the lock until they finish. So does a single long operation
+  (`join`, `split` or `s///g` over many megabytes) and a C library call; C code
+  can bracket long work with
   `strada_gil_release()` / `strada_gil_acquire()`. A library compiled on its
   own gets loop handover checks only when built with `strada --gil-polls`.
-- **Several threads, one connection.** A message (one `send`, `say` or
-  `ssl::write`) goes out whole, whoever else writes. Closing a socket or TLS
+- **Several threads, one handle.** A message (one `send`, `ssl::write`, or
+  `say` of one value) goes out whole, whoever else writes. `core::close` of a
+  file or pipe waits for a write in progress. Closing a socket or TLS
   connection ends the wait of a thread that is blocked writing to it, or
   reading from a TLS one.
 - **Turning it off.** Build the program with `strada --no-gil` to let

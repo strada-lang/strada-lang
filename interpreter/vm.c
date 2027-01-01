@@ -429,6 +429,7 @@ static void vm_gc_free_one(VM *pool_vm, VMObjHeader *hdr) {
             fh->owner_sv = NULL;
             fh->fp = NULL;
         } else if (fh->fp) {
+            strada_fp_closed();
             if (fh->is_popen) pclose((FILE*)fh->fp);
             else fclose((FILE*)fh->fp);
             fh->fp = NULL;
@@ -3994,6 +3995,7 @@ static void vm_dz_close_handle(VMObjHeader *h) {
             if (o->type == STRADA_SOCKET) { StradaValue *r = strada_socket_close(o); if (r) strada_decref(r); }
             else if (o->type == STRADA_FILEHANDLE && o->value.fh) { StradaValue *r = strada_close(o); if (r) strada_decref(r); fh->fp = NULL; }
         } else if (fh->fp) {
+            strada_fp_closed();
             if (fh->is_popen) pclose((FILE*)fh->fp);
             else fclose((FILE*)fh->fp);
             fh->fp = NULL;
@@ -4754,6 +4756,35 @@ static inline void vm_write_val(FILE *fp, VMValue v, int with_nl) {
     const char *s = vm_bytes_view(v, buf, sizeof(buf), &len);
     if (len > 0) fwrite(s, 1, len, fp);
     if (with_nl) fputc('\n', fp);
+}
+
+/* vm_write_val, and a flush when `flush`, for a program with threads: a write that
+ * may take long (strada_fp_waits) lets the others run. a and b: the values the
+ * caller holds (the one written, the handle); they go back into the stack slots
+ * they were popped from, where the collector sees them. fh: the handle fp came
+ * from, or NULL. The caller has set vm->stack_top and reloads its stack. */
+static __attribute__((noinline)) void vm_write_shared(VM *vm, FILE *fp, VMFileHandle *fh, VMValue v, int nl, int flush, int n, VMValue a, VMValue b) {
+    if (!fp) return;
+    char buf[64];
+    size_t len = 0;
+    const char *s = vm_bytes_view(v, buf, sizeof(buf), &len);
+    int how = (nl ? 1 : 0) | (flush ? 2 : 0);
+    if (!strada_fp_waits(fp, len, how)) {
+        vm_write_val(fp, v, nl);
+        if (flush) fflush(fp);
+        return;
+    }
+    char *copy = malloc(len + 1);
+    if (copy) { memcpy(copy, s, len); s = copy; }
+    if (n > 0) vm->stack[vm->stack_top] = a;
+    if (n > 1) vm->stack[vm->stack_top + 1] = b;
+    size_t bt = vm->bi_top;
+    if (bt != SIZE_MAX && n > 0) vm->bi_top = vm->stack_top + (size_t)n;
+    int ps = vm_worker_enter_safe(vm);
+    strada_fp_write_wait(fp, fh ? (void *const *)&fh->fp : NULL, s, len, how, copy != NULL, NULL);
+    vm_worker_leave_safe(vm, ps);
+    vm->bi_top = bt;
+    free(copy);
 }
 
 static __attribute__((noinline)) VMRxSave *vm_rx_take(VM *vm) {
@@ -11238,7 +11269,7 @@ static __attribute__((noinline)) int vm_shell_cmd(VM *vm, VMValue cmdv, int want
     char *cmd_owned = NULL, *buf = NULL;
     size_t len = 0, cap = 0;
     int fd = -1, status = 0, reading = want_out;
-    if (!want_out) fflush(NULL);   /* pending output comes before the command's */
+    if (!want_out) strada_flush_all();   /* pending output comes before the command's */
     pid_t pid = strada_child_shell(vm_cmd_cstr(cmdv, &cmd_owned), want_out ? &fd : NULL);
     free(cmd_owned);
     if (pid < 0) {
@@ -11550,8 +11581,12 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_FILEHANDLE) {
                 VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(args[0]);
                 if (fh->owner_sv) {
-                    StradaValue *rc = strada_close(fh->owner_sv);
                     fh->fp = NULL;
+                    vm->stack_top = sp;
+                    int _ps = vm_worker_enter_safe(vm);
+                    StradaValue *rc = strada_close(fh->owner_sv);
+                    vm_worker_leave_safe(vm, _ps);
+                    stack = vm->stack; RELOAD();
                     SP_PUSH(sv_to_vm(rc));
                     if (rc) strada_decref(rc);
                 } else if (fh->fp) {
@@ -11576,8 +11611,24 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                             goto L_builtin_throw_exc;
                         }
                     } else {
-                        fclose((FILE*)fh->fp);
+                        FILE *cfp = (FILE*)fh->fp;
                         fh->fp = NULL;
+                        if (strada_gil_on && !fh->is_mem) {
+                            /* after another thread's write; the last output
+                             * may have to wait for a reader */
+                            vm->stack_top = sp;
+                            int _ps = vm_worker_enter_safe(vm);
+                            strada_fp_close_wait(cfp);
+                            strada_fp_closed();
+                            int blk = strada_gil_file_blocks(cfp);
+                            if (blk) strada_gil_release();
+                            fclose(cfp);
+                            if (blk) strada_gil_acquire();
+                            vm_worker_leave_safe(vm, _ps);
+                            stack = vm->stack; RELOAD();
+                        } else {
+                            fclose(cfp);
+                        }
                         if (fh->is_mem == 1) {
                             free(fh->mem_buf);
                             fh->mem_buf = NULL;
@@ -11740,7 +11791,13 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             int fl_ok = 0;
             if (argc >= 1 && VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_FILEHANDLE) {
                 VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(args[0]);
-                if (fh->fp) fl_ok = (fflush((FILE*)fh->fp) == 0);
+                if (fh->fp && strada_gil_on && !fh->is_mem && strada_fp_waits((FILE*)fh->fp, 0, 2)) {
+                    vm->stack_top = sp;
+                    int _ps = vm_worker_enter_safe(vm);
+                    strada_fp_write_wait((FILE*)fh->fp, (void *const *)&fh->fp, "", 0, 2, 1, &fl_ok);
+                    vm_worker_leave_safe(vm, _ps);
+                    stack = vm->stack; RELOAD();
+                } else if (fh->fp) fl_ok = (fflush((FILE*)fh->fp) == 0);
                 else if (fh->is_mem) fl_ok = 1;
                 if (fh->is_mem == 2 && VM_IS_PTR(fh->mem_sref)) {
                     vm->stack_top = sp;
@@ -11774,7 +11831,19 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     if (to_write == 0) {
                         SP_PUSH(VM_MAKE_INT(0));
                     } else {
-                        size_t wrote = fwrite(s, 1, to_write, (FILE*)fh->fp);
+                        size_t wrote;
+                        if (strada_gil_on && strada_fp_waits((FILE*)fh->fp, to_write, 0)) {
+                            char *c = malloc(to_write);
+                            if (c) memcpy(c, s, to_write);
+                            vm->stack_top = sp;
+                            int _ps = vm_worker_enter_safe(vm);
+                            wrote = strada_fp_write_wait((FILE*)fh->fp, (void *const *)&fh->fp, c ? c : s, to_write, 0, c != NULL, NULL);
+                            vm_worker_leave_safe(vm, _ps);
+                            free(c);
+                            stack = vm->stack; RELOAD();
+                        } else {
+                            wrote = fwrite(s, 1, to_write, (FILE*)fh->fp);
+                        }
                         SP_PUSH(VM_MAKE_INT((int64_t)wrote));
                     }
                 } else SP_PUSH(VM_MAKE_INT(0));
@@ -11792,26 +11861,16 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                         if (n <= 0) {
                             SP_PUSH(vm_str(""));
                         } else {
-                            /* the buffer grows with what was read: a huge length
-                             * (from a record header) is not allocated up front */
-                            size_t want = (size_t)n, cap = want < 65536 ? want : 65536, got = 0;
-                            char *buf = malloc(cap + 1);
-                            while (buf) {
-                                size_t r = fread(buf + got, 1, cap - got, (FILE*)fh->fp);
-                                got += r;
-                                if (got >= want || r == 0) break;
-                                if (got == cap) {
-                                    size_t ncap = cap > want / 2 ? want : cap * 2;
-                                    char *nb = ncap < (size_t)UINT32_MAX ? realloc(buf, ncap + 1) : NULL;
-                                    if (!nb) { free(buf); buf = NULL; break; }
-                                    buf = nb;
-                                    cap = ncap;
-                                }
-                            }
+                            size_t got = 0;
+                            const char *ferr = NULL;
+                            vm->stack_top = sp;
+                            int _ps = vm_worker_enter_safe(vm);
+                            char *buf = strada_fp_read((FILE*)fh->fp, (void *const *)&fh->fp, n, &got, &ferr);
+                            vm_worker_leave_safe(vm, _ps);
+                            stack = vm->stack; RELOAD();
                             if (!buf) {
                                 SP_PUSH(VM_UNDEF_VAL);
                             } else {
-                                buf[got] = '\0';
                                 SP_PUSH(VM_MAKE_STR_N(buf, got));
                                 free(buf);
                             }
@@ -11838,6 +11897,17 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (argc >= 1) {
                 char fbuf[256];
                 const char *path = vm_path_cstr(args[0], fbuf, 256);
+                struct stat lst;
+                if (strada_gil_on && stat(path, &lst) == 0 && !S_ISDIR(lst.st_mode) && (!S_ISREG(lst.st_mode) || lst.st_size >= 65536)) {
+                    vm->stack_top = sp;
+                    int _ps = vm_worker_enter_safe(vm);
+                    StradaValue *all = strada_slurp(path);
+                    vm_worker_leave_safe(vm, _ps);
+                    stack = vm->stack; RELOAD();
+                    SP_PUSH(sv_to_vm(all));
+                    strada_decref(all);
+                    break;
+                }
                 FILE *fp = fopen(path, "rb");
                 if (fp) {
                     struct stat st;
@@ -11913,6 +11983,18 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 size_t dlen = 0;
                 const char *path = vm_path_cstr(args[0], fbuf, sizeof(fbuf));
                 const char *data = vm_bytes_view(args[1], dbuf, sizeof(dbuf), &dlen);
+                struct stat pst;
+                if (strada_gil_on && (dlen >= 65536 || (stat(path, &pst) == 0 && !S_ISREG(pst.st_mode)))) {
+                    StradaValue *dsv = strada_new_str_len(data, dlen);
+                    vm->stack_top = sp;
+                    int _ps = vm_worker_enter_safe(vm);
+                    spew_ok = strada_spew_sv(path, dsv);
+                    vm_worker_leave_safe(vm, _ps);
+                    strada_decref(dsv);
+                    stack = vm->stack; RELOAD();
+                    SP_PUSH(VM_MAKE_INT(spew_ok));
+                    break;
+                }
                 FILE *fp = fopen(path, "wb");
                 if (fp) {
                     spew_ok = (fwrite(data, 1, dlen, fp) == dlen);
@@ -12175,9 +12257,13 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             if (argc >= 2) {
                 StradaValue *fsv = vm_to_sv(args[0]);
                 StradaValue *dsv = vm_to_sv(args[1]);
+                int to_fd = argc >= 3 && vm_to_int(args[2]) == 1;
                 vm->stack_top = sp;
-                if (argc >= 3 && vm_to_int(args[2]) == 1) strada_spew_fd(fsv, dsv);
+                int _ps = vm_worker_enter_safe(vm);
+                if (to_fd) strada_spew_fd(fsv, dsv);
                 else strada_spew_fh(fsv, dsv);
+                vm_worker_leave_safe(vm, _ps);
+                stack = vm->stack; RELOAD();
                 if (VM_IS_PTR(args[0]) && VM_PTR_TYPE(args[0]) == VM_OBJ_FILEHANDLE) vm_fh_sync_from_sv(args[0]);
                 strada_decref(fsv);
                 strada_decref(dsv);
@@ -13551,6 +13637,22 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 vm->stack_top = sp;
                 vm_print_native(vm, psv, pnfh, 0);
                 stack = vm->stack; RELOAD();
+            } else if (pfp && strada_gil_on) {
+                char *pt = NULL;
+                size_t pl = 0;
+                char pb[64];
+                const char *ps0 = vm_bytes_view(pres, pb, sizeof(pb), &pl);
+                if ((pt = malloc(pl + 1))) {        /* the collector does not see pres */
+                    memcpy(pt, ps0, pl);
+                    vm_val_free(&pres); pres = VM_UNDEF_VAL;
+                    vm->stack_top = sp;
+                    int ps1 = vm_worker_enter_safe(vm);
+                    if (strada_fp_waits(pfp, pl, 0)) strada_fp_write_wait(pfp, pfh ? (void *const *)&pfh->fp : NULL, pt, pl, 0, 1, NULL);
+                    else if (pl > 0) fwrite(pt, 1, pl, pfp);
+                    vm_worker_leave_safe(vm, ps1);
+                    free(pt);
+                    stack = vm->stack; RELOAD();
+                }
             } else if (pfp) {
                 vm_write_val(pfp, pres, 0);
             }
@@ -14500,9 +14602,9 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                          * it waits for the child: count as GC-safe meanwhile */
                         vm->stack_top = sp;
                         int _pc_safe = vm_worker_enter_safe(vm);
+                        fh->fp = NULL;      /* first: other threads run meanwhile */
                         StradaValue *rc = strada_pclose(fh->owner_sv);
                         vm_worker_leave_safe(vm, _pc_safe);
-                        fh->fp = NULL;
                         SP_PUSH(sv_to_vm(rc));
                         if (rc) strada_decref(rc);
                     }
@@ -14511,6 +14613,8 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                     fh->fp = NULL;
                     vm->stack_top = sp;
                     int _pc_safe = vm_worker_enter_safe(vm);
+                    strada_fp_close_wait(_pcf);
+                    strada_fp_closed();
                     strada_gil_release();
                     int status = pclose(_pcf);
                     strada_gil_acquire();
@@ -14578,7 +14682,7 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
             break;
         }
         case BUILTIN_CORE_FORK: {
-            fflush(NULL);
+            strada_flush_all();
             SP_PUSH(VM_MAKE_INT(fork()));
             break;
         }
@@ -18913,9 +19017,15 @@ static __attribute__((noinline)) int vm_jit_op_step(VM *vm, const VMInsn *di) {
                                ? (VMFileHandle*)VM_TO_PTR(vm->default_fh) : NULL;
         FILE *out = out_fh ? (FILE*)out_fh->fp : stdout;
         if (out) {
-            vm_write_val(out, v, 0);
-            if (op == OP_SAY) fputc('\n', out);
-            fflush(out);
+            if (__builtin_expect(strada_gil_on, 0)) {
+                vm->stack_top = sp;
+                vm_write_shared(vm, out, out_fh, v, op == OP_SAY, 1, 1, v, VM_UNDEF_VAL);
+                stack = vm->stack;
+            } else {
+                vm_write_val(out, v, 0);
+                if (op == OP_SAY) fputc('\n', out);
+                fflush(out);
+            }
             if (__builtin_expect(out_fh && out_fh->is_mem == 2 && VM_IS_PTR(out_fh->mem_sref), 0)) {
                 vm->stack_top = sp;
                 vm_fh_sync_mem_sref(vm, out_fh);
@@ -24083,10 +24193,16 @@ L_resume_frame_ready:;
             out_fh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
             outfp = (FILE*)out_fh->fp;
         }
-        vm_write_val(outfp, v, 1);
-        /* say to stdout flushes (compiled strada_say): output stays in
-         * program order with stderr, system() and fork() children */
-        if (outfp == stdout) fflush(stdout);
+        if (__builtin_expect(strada_gil_on, 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            vm_write_shared(vm, outfp, out_fh, v, 1, outfp == stdout, 1, v, VM_UNDEF_VAL);
+            stack = vm->stack; RELOAD();
+        } else {
+            vm_write_val(outfp, v, 1);
+            /* say to stdout flushes (compiled strada_say): output stays in
+             * program order with stderr, system() and fork() children */
+            if (outfp == stdout) fflush(stdout);
+        }
         vm_temp_free(&v);
         if (__builtin_expect(out_fh && out_fh->is_mem == 2 && VM_IS_PTR(out_fh->mem_sref), 0)) {
             frame->ip = ip; vm->stack_top = sp;
@@ -24113,7 +24229,13 @@ L_resume_frame_ready:;
             out_fh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
             outfp = (FILE*)out_fh->fp;
         }
-        vm_write_val(outfp, v, 0);
+        if (__builtin_expect(strada_gil_on, 0)) {
+            frame->ip = ip; vm->stack_top = sp;
+            vm_write_shared(vm, outfp, out_fh, v, 0, 0, 1, v, VM_UNDEF_VAL);
+            stack = vm->stack; RELOAD();
+        } else {
+            vm_write_val(outfp, v, 0);
+        }
         vm_temp_free(&v);
         if (__builtin_expect(out_fh && out_fh->is_mem == 2 && VM_IS_PTR(out_fh->mem_sref), 0)) {
             frame->ip = ip; vm->stack_top = sp;
@@ -24138,8 +24260,14 @@ L_resume_frame_ready:;
         }
         if (VM_IS_PTR(fhv) && VM_PTR_TYPE(fhv) == VM_OBJ_FILEHANDLE) {
             VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(fhv);
-            vm_write_val((FILE*)fh->fp, str, 1);
-            if ((FILE*)fh->fp == stdout) fflush(stdout);
+            if (__builtin_expect(strada_gil_on, 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_write_shared(vm, (FILE*)fh->fp, fh, str, 1, (FILE*)fh->fp == stdout, 2, fhv, str);
+                stack = vm->stack; RELOAD();
+            } else {
+                vm_write_val((FILE*)fh->fp, str, 1);
+                if ((FILE*)fh->fp == stdout) fflush(stdout);
+            }
             vm_val_free(&str);
             if (__builtin_expect(fh->is_mem == 2 && VM_IS_PTR(fh->mem_sref), 0)) {
                 frame->ip = ip; vm->stack_top = sp;
@@ -24183,9 +24311,16 @@ L_resume_frame_ready:;
                 dfh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
                 dfp = (FILE*)dfh->fp;
             }
-            vm_write_val(dfp, fhv, 0);
-            vm_write_val(dfp, str, 1);
-            if (dfp == stdout) fflush(stdout);
+            if (__builtin_expect(strada_gil_on, 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_write_shared(vm, dfp, dfh, fhv, 0, 0, 2, fhv, str);
+                vm_write_shared(vm, dfh ? (FILE*)dfh->fp : dfp, dfh, str, 1, dfp == stdout, 2, fhv, str);
+                stack = vm->stack; RELOAD();
+            } else {
+                vm_write_val(dfp, fhv, 0);
+                vm_write_val(dfp, str, 1);
+                if (dfp == stdout) fflush(stdout);
+            }
             vm_val_free(&str);
             if (__builtin_expect(dfh && dfh->is_mem == 2 && VM_IS_PTR(dfh->mem_sref), 0)) {
                 frame->ip = ip; vm->stack_top = sp;
@@ -24211,7 +24346,13 @@ L_resume_frame_ready:;
         }
         if (VM_IS_PTR(fhv) && VM_PTR_TYPE(fhv) == VM_OBJ_FILEHANDLE) {
             VMFileHandle *fh = (VMFileHandle*)VM_TO_PTR(fhv);
-            vm_write_val((FILE*)fh->fp, str, 0);
+            if (__builtin_expect(strada_gil_on, 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_write_shared(vm, (FILE*)fh->fp, fh, str, 0, 0, 2, fhv, str);
+                stack = vm->stack; RELOAD();
+            } else {
+                vm_write_val((FILE*)fh->fp, str, 0);
+            }
             vm_val_free(&str);
             if (__builtin_expect(fh->is_mem == 2 && VM_IS_PTR(fh->mem_sref), 0)) {
                 frame->ip = ip; vm->stack_top = sp;
@@ -24255,8 +24396,15 @@ L_resume_frame_ready:;
                 dfh = (VMFileHandle*)VM_TO_PTR(vm->default_fh);
                 dfp = (FILE*)dfh->fp;
             }
-            vm_write_val(dfp, fhv, 0);
-            vm_write_val(dfp, str, 0);
+            if (__builtin_expect(strada_gil_on, 0)) {
+                frame->ip = ip; vm->stack_top = sp;
+                vm_write_shared(vm, dfp, dfh, fhv, 0, 0, 2, fhv, str);
+                vm_write_shared(vm, dfh ? (FILE*)dfh->fp : dfp, dfh, str, 0, 0, 2, fhv, str);
+                stack = vm->stack; RELOAD();
+            } else {
+                vm_write_val(dfp, fhv, 0);
+                vm_write_val(dfp, str, 0);
+            }
             if (dfp == stdout) fflush(stdout);
             vm_val_free(&str);
             if (__builtin_expect(dfh && dfh->is_mem == 2 && VM_IS_PTR(dfh->mem_sref), 0)) {

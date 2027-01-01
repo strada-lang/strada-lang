@@ -2474,27 +2474,23 @@ static inline void io_block_leave(StradaValue *h) {
  * costs two mutex operations per read for nothing. */
 int strada_gil_file_blocks(FILE *fp);
 static int fh_may_block(FILE *fp) { return strada_gil_file_blocks(fp); }
-#ifdef __GLIBC__
-/* The last answer, per thread. It is reused only while the stream still has
- * buffered input: a FILE* that was closed and reopened starts with an empty
- * buffer, so it is checked again. Without this a line-by-line read of a
- * regular file paid one fstat() per line (4.5x slower in threaded programs). */
-static __thread FILE *gil_fb_fp = NULL;
-static __thread int gil_fb_val = 0;
-#endif
+/* The last answers, per thread (an fstat() for every line read or flushed made
+ * such loops several times slower). strada_fp_closed forgets them: a new
+ * stream may get the address of a closed one. A wrong answer costs time only. */
+static unsigned gil_fb_gen = 1;
+static __thread struct { FILE *fp; unsigned gen; int val; } gil_fb[4];
+void strada_fp_closed(void) { __atomic_add_fetch(&gil_fb_gen, 1, __ATOMIC_RELAXED); }
 int strada_gil_file_blocks(FILE *fp) {
     if (!strada_gil_on || !fp) return 0;
-#ifdef __GLIBC__
-    if (fp == gil_fb_fp && fp->_IO_read_ptr < fp->_IO_read_end) return gil_fb_val;
-#endif
+    unsigned k = ((unsigned)((uintptr_t)fp >> 5) ^ (unsigned)((uintptr_t)fp >> 9)) & 3, gen = __atomic_load_n(&gil_fb_gen, __ATOMIC_RELAXED);
+    if (gil_fb[k].fp == fp && gil_fb[k].gen == gen) return gil_fb[k].val;
     int fd = fileno(fp);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0) return 0;
     int blk = !S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode) && !S_ISDIR(st.st_mode);
-#ifdef __GLIBC__
-    gil_fb_fp = fp;
-    gil_fb_val = blk;
-#endif
+    gil_fb[k].fp = fp;
+    gil_fb[k].gen = gen;
+    gil_fb[k].val = blk;
     return blk;
 }
 
@@ -3218,6 +3214,7 @@ static void strada_memwrite_ref_assign(StradaValue *ref, char *buf, size_t sz, i
  * Used by both strada_close() and strada_free_value(). */
 static void strada_close_fh_meta(FILE *fh) {
     if (!fh) return;
+    strada_fp_closed();
     StradaFhMeta *meta = fh_meta_detach(fh);
     if (!meta) {
         /* Normal file — just fclose */
@@ -10286,6 +10283,67 @@ int64_t strada_byte_index(StradaValue *haystack_sv, StradaValue *needle_sv, int6
 
 /* ===== I/O FUNCTIONS ===== */
 
+/* ----- Writing to a FILE* -----
+ * fp_put writes s, then (FP_NL) a newline, then (FP_FLUSH) flushes. With the
+ * interpreter lock on, a call that may take long (a pipe or terminal whose
+ * buffer is full or flushed; 64 KB or more to a file) runs with the lock handed
+ * over, on bytes that cannot change. One thread at a time is in there per
+ * stream (FdWriter, keyed by the FILE*), for stdio has a lock of its own: a
+ * second thread would wait for that one while holding the interpreter lock.
+ * Whoever closes a stream waits for the writer first (strada_fp_close_wait).
+ * fh: the handle value, NULL for the standard streams. Afterwards the caller
+ * uses neither fh nor fp when *waited is set: another thread may have closed
+ * them. No Strada code runs in here. */
+enum { FP_NL = 1, FP_FLUSH = 2 };
+#define FP_LONG 65536
+typedef struct FdWriter FdWriter;
+static FdWriter *fd_writers;
+static FdWriter *fd_writer_other(const void *key);
+
+/* Lock on: may this write wait? */
+int strada_fp_waits(FILE *fp, size_t len, int how) {
+    if (__builtin_expect(fd_writers != NULL, 0) && fd_writer_other(fp)) return 1;
+#ifdef __GLIBC__
+    if (how & FP_FLUSH) {
+        if (len == 0 && !(how & FP_NL) && fp->_IO_write_ptr == fp->_IO_write_base) return 0;
+    } else if (fp->_IO_write_end > fp->_IO_write_ptr && len < (size_t)(fp->_IO_write_end - fp->_IO_write_ptr)) {
+        return 0;
+    }
+#endif
+    if (len >= FP_LONG) return fileno(fp) >= 0;
+    if (!strada_gil_file_blocks(fp)) return 0;
+#ifdef __GLIBC__
+    /* A pipe that takes anything takes a page. Keeping the lock for a short line
+     * matters: getting it back from a busy thread takes up to 5 ms. */
+    if ((size_t)(fp->_IO_write_ptr - fp->_IO_write_base) + len < 4096) {
+        struct pollfd p = { fileno(fp), POLLOUT, 0 };
+        if (poll(&p, 1, 0) == 1 && (p.revents & (POLLOUT | POLLERR))) return 0;
+    }
+#endif
+    return 1;
+}
+static __attribute__((noinline)) size_t fp_put_shared(FILE *fp, StradaValue *fh, const char *s, size_t len, int how, int own, int *ok, int *waited) {
+    if (strada_fp_waits(fp, len, how)) {
+        if (waited) *waited = 1;
+        if (fh) strada_incref(fh);
+        size_t n = strada_fp_write_wait(fp, fh ? (void *const *)&fh->value.fh : NULL, s, len, how, own, ok);
+        if (fh) strada_decref(fh);
+        return n;
+    }
+    size_t n = len > 0 ? fwrite(s, 1, len, fp) : 0;
+    int good = n == len;
+    if ((how & FP_NL) && fputc('\n', fp) == EOF) good = 0;
+    if ((how & FP_FLUSH) && fflush(fp) != 0) good = 0;
+    if (ok) *ok = good;
+    return n;
+}
+static inline __attribute__((always_inline)) void fp_out(FILE *fp, const char *s, size_t len, int how, int own) {
+    if (__builtin_expect(strada_gil_on, 0)) { fp_put_shared(fp, NULL, s, len, how, own, NULL, NULL); return; }
+    if (len > 0) fwrite(s, 1, len, fp);
+    if (how & FP_NL) putc('\n', fp);
+    if (how & FP_FLUSH) fflush(fp);
+}
+
 /* Print/say drop the per-call fflush(stdout). Perl's stdout is fully
  * buffered when stdout is not a tty (the libc default), and warning
  * output to stderr therefore appears *before* the buffered stdout
@@ -10296,18 +10354,18 @@ int64_t strada_byte_index(StradaValue *haystack_sv, StradaValue *needle_sv, int6
 static void strada_print_elem(StradaValue *e) {
     if (e && !STRADA_IS_TAGGED_INT(e) && e->type == STRADA_REF && !SV_NEEDS_STR_DISPATCH(e)) {
         char *es = strada_to_str(e);
-        if (es) { fputs(es, stdout); free(es); }
+        if (es) { fp_out(stdout, es, strlen(es), 0, 1); free(es); }
     } else {
         char _tb[256];
         size_t elen = 0;
         char *eowned = NULL;
         const char *es = strada_sv_raw_bytes(e, _tb, sizeof(_tb), &elen, &eowned);
-        if (elen > 0) fwrite(es, 1, elen, stdout);
+        fp_out(stdout, es, elen, 0, eowned != NULL);
         free(eowned);
     }
 }
 
-void strada_print(StradaValue *sv) {
+static inline __attribute__((always_inline)) void strada_say_how(StradaValue *sv, int how) {
     /* Tied scalar: dispatch FETCH and print the result. `print $tied` would
      * otherwise print the underlying placeholder (usually undef → empty)
      * because the scalar-print fast path below never calls to_str. */
@@ -10315,18 +10373,20 @@ void strada_print(StradaValue *sv) {
                          && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
         StradaValue *fetched = strada_tied_scalar_fetch(sv);
         if (fetched) strada_cleanup_push(fetched);
-        strada_print(fetched);
+        if (how) strada_say(fetched); else strada_print(fetched);
         if (fetched) strada_cleanup_pop_decref(fetched);
         return;
     }
     if (__builtin_expect(strada_default_output != NULL, 0)) {
-        strada_print_fh(sv, strada_default_output);
+        if (how & FP_NL) strada_say_fh(sv, strada_default_output);
+        else strada_print_fh(sv, strada_default_output);
         return;
     }
     /* Refs: route through strada_to_str so the overload hook fires. */
     if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_REF && !SV_NEEDS_STR_DISPATCH(sv)) {
         char *s = strada_to_str(sv);
-        if (s) { fputs(s, stdout); free(s); }
+        fp_out(stdout, s ? s : "", s ? strlen(s) : 0, how, 1);
+        free(s);
         return;
     }
     /* Arrays: flatten — print each element separated by $, (default "").
@@ -10355,7 +10415,7 @@ void strada_print(StradaValue *sv) {
         if (sv->meta && sv->meta->is_tied && sv->meta->tied_obj) {
             int64_t tsz = strada_tied_array_fetchsize(sv);
             for (int64_t i = 0; i < tsz; i++) {
-                if (i > 0 && sep_len > 0) { fwrite(sep, 1, sep_len, stdout); }
+                if (i > 0 && sep_len > 0) { fp_out(stdout, sep, sep_len, 0, 0); }
                 StradaValue *e = strada_tied_array_fetch(sv, i);
                 if (e) strada_cleanup_push(e);
                 strada_print_elem(e);
@@ -10363,11 +10423,12 @@ void strada_print(StradaValue *sv) {
             }
         } else if (av) {
             for (size_t i = 0; i < av->size; i++) {
-                if (i > 0 && sep_len > 0) { fwrite(sep, 1, sep_len, stdout); }
+                if (i > 0 && sep_len > 0) { fp_out(stdout, sep, sep_len, 0, 0); }
                 strada_print_elem(av->elements[av->head + i]);
             }
         }
         if (ofs_guard) strada_cleanup_pop_decref(ofs_guard);
+        if (how) fp_out(stdout, "", 0, how, 1);
         return;
     }
     /* Binary-safe: use strada_str_len for STRADA_STR so embedded NULs
@@ -10379,34 +10440,19 @@ void strada_print(StradaValue *sv) {
          * the UTF-8 byte payload mid-multibyte. */
         size_t bl = STRADA_STR_BYTELEN(sv);
         if (bl == 0 && sv->value.pv[0] != '\0') bl = strlen(sv->value.pv);
-        fwrite(sv->value.pv, 1, bl, stdout);
+        fp_out(stdout, sv->value.pv, bl, how, 0);
         return;
     }
     char _tb[256];
     size_t slen = 0;
     char *owned = NULL;
     const char *str = strada_sv_raw_bytes(sv, _tb, sizeof(_tb), &slen, &owned);
-    if (slen > 0) fwrite(str, 1, slen, stdout);
+    fp_out(stdout, str, slen, how, owned != NULL);
     free(owned);
 }
 
-void strada_say(StradaValue *sv) {
-    if (__builtin_expect(sv && !STRADA_IS_TAGGED_INT(sv) && sv->meta && sv->meta->is_tied && sv->meta->tied_obj
-                         && sv->type != STRADA_HASH && sv->type != STRADA_ARRAY, 0)) {
-        StradaValue *fetched = strada_tied_scalar_fetch(sv);
-        if (fetched) strada_cleanup_push(fetched);
-        strada_say(fetched);
-        if (fetched) strada_cleanup_pop_decref(fetched);
-        return;
-    }
-    if (__builtin_expect(strada_default_output != NULL, 0)) {
-        strada_say_fh(sv, strada_default_output);
-        return;
-    }
-    strada_print(sv);
-    putchar('\n');
-    fflush(stdout);
-}
+void strada_print(StradaValue *sv) { strada_say_how(sv, 0); }
+void strada_say(StradaValue *sv) { strada_say_how(sv, FP_NL | FP_FLUSH); }
 
 /* ----- Writing to a socket or descriptor whose other side does not read -----
  * With the interpreter lock on, a send never blocks: when the system takes no
@@ -10419,11 +10465,12 @@ void strada_say(StradaValue *sv) {
  *    buffer is kept with shared_handle_retain);
  *  - it may change the value the bytes came from: they are copied first.
  * No Strada code runs between fd_writer_begin and fd_writer_end. */
-typedef struct FdWriter {
-    const void *key;                /* the socket's buffer, or fd_key(FD) */
+struct FdWriter {
+    const void *key;                /* the socket's buffer, fd_key(FD) or a FILE* */
+    int is_file;
     pthread_t me;
     struct FdWriter *next;
-} FdWriter;
+};
 static FdWriter *fd_writers = NULL;         /* guarded by the interpreter lock */
 static int fd_writer_waiting = 0;
 static pthread_mutex_t fd_writer_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -10475,6 +10522,7 @@ static int fd_writer_begin(FdWriter *w, const void *key, StradaSocketBuffer *sb)
         for (FdWriter *o = fd_writers; o; o = o->next) if (o->key == key) return 1;  /* begun further out */
     }
     w->key = key;
+    w->is_file = 0;
     w->me = pthread_self();
     w->next = fd_writers;
     fd_writers = w;
@@ -10488,6 +10536,57 @@ static void fd_writer_end(FdWriter *w) {
     pthread_mutex_lock(&fd_writer_mu);
     if (fd_writer_waiting > 0) pthread_cond_broadcast(&fd_writer_cv);
     pthread_mutex_unlock(&fd_writer_mu);
+}
+
+/* fp_put's slow path, and the VM's. home: where the handle keeps fp (the caller
+ * keeps the handle itself alive); it holds something else once the handle was
+ * closed while this thread waited for its turn. own: the bytes stay as they are. */
+size_t strada_fp_write_wait(FILE *fp, void *const *home, const char *s, size_t len, int how, int own, int *ok) {
+    char *copy = NULL;
+    int good = 0, err = EBADF;
+    size_t n = 0;
+    if (!own && len > 0) {
+        copy = malloc(len);
+        if (copy) { memcpy(copy, s, len); s = copy; }
+    }
+    int alone = own || len == 0 || copy;    /* no memory for a copy: keep the lock */
+    FdWriter w;
+    fd_writer_begin(&w, fp, NULL);
+    w.is_file = 1;
+    if (!home || *home == (void *)fp) {
+        if (alone) cc_blocking_enter();
+        n = len > 0 ? fwrite(s, 1, len, fp) : 0;
+        good = n == len;
+        if ((how & FP_NL) && fputc('\n', fp) == EOF) good = 0;
+        if ((how & FP_FLUSH) && fflush(fp) != 0) good = 0;
+        err = errno;
+        if (alone) cc_blocking_leave();
+    }
+    fd_writer_end(&w);
+    free(copy);
+    errno = err;
+    if (ok) *ok = good;
+    return n;
+}
+
+/* Before a stream is closed (its handle no longer names it): until no other
+ * thread is writing to it. */
+void strada_fp_close_wait(FILE *fp) {
+    if (!strada_gil_on || !fd_writers || !fd_writer_other(fp)) return;
+    FdWriter w;
+    fd_writer_begin(&w, fp, NULL);
+    fd_writer_end(&w);
+}
+
+/* fflush(NULL), which would wait for a stream another thread is writing to, and
+ * keep every other stream from being opened or closed meanwhile. */
+void strada_flush_all(void) {
+    if (strada_gil_on) {
+        fp_out(stdout, "", 0, FP_FLUSH, 1);
+        for (FdWriter *o = fd_writers; o; o = o->next)
+            if (o->is_file) { fp_out(stderr, "", 0, FP_FLUSH, 1); return; }
+    }
+    fflush(NULL);
 }
 
 /* Room to send: 1 yes, 0 no (errno), -1 the socket is gone. Looks up a few
@@ -10619,7 +10718,7 @@ static void socket_print(StradaSocketBuffer *sb, const char *str, size_t len, ch
  * Set by perla_init to the IO::Socket::SSL writer. */
 int (*strada_fh_write_hook)(StradaValue *sv, StradaValue *fh) = NULL;
 
-/* nl: a newline follows (sockets only: say) */
+/* nl: a newline follows, and a flush (say) */
 static void strada_print_fh_scalar_nl(StradaValue *sv, StradaValue *fh, int nl) {
     if (strada_fh_write_hook && strada_fh_write_hook(sv, fh)) return;
 
@@ -10646,12 +10745,19 @@ static void strada_print_fh_scalar_nl(StradaValue *sv, StradaValue *fh, int nl) 
     }
 
     if (redir_stream) {
-        fwrite(str, 1, len, redir_stream);
+        fp_out(redir_stream, str, len, nl ? FP_NL | FP_FLUSH : 0, owned != NULL);
         free(owned);
         return;
     }
     if (fh->type == STRADA_FILEHANDLE && fh->value.fh) {
-        fwrite(str, 1, len, fh->value.fh);
+        if (__builtin_expect(strada_gil_on, 0)) {
+            int waited = 0;
+            fp_put_shared(fh->value.fh, fh, str, len, nl ? FP_NL | FP_FLUSH : 0, owned != NULL, NULL, &waited);
+            if (waited) { free(owned); return; }
+        } else {
+            fwrite(str, 1, len, fh->value.fh);
+            if (nl) { fputc('\n', fh->value.fh); fflush(fh->value.fh); }
+        }
         strada_fh_writeback_sync(fh->value.fh);
     } else if (fh->type == STRADA_SOCKET && fh->value.sock) {
         socket_print(fh->value.sock, str, len, &owned, nl);
@@ -10730,7 +10836,7 @@ static void strada_say_fh__g(StradaValue *sv, StradaValue *fh) {
         strada_cleanup_pop_decref(with_nl);
         if (handled) return;
     }
-    if (fh->type == STRADA_SOCKET && !strada_fh_write_hook && (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_ARRAY)) {
+    if (!strada_fh_write_hook && (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_ARRAY)) {
         strada_print_fh_scalar_nl(sv, fh, 1);       /* in one piece */
         return;
     }
@@ -10743,13 +10849,14 @@ static void strada_say_fh__g(StradaValue *sv, StradaValue *fh) {
         if (handled) return;
     }
     if (fh->type == STRADA_STR && fh->value.pv) {
-        if (strcmp(fh->value.pv, "STDOUT") == 0) { fputc('\n', stdout); fflush(stdout); return; }
-        if (strcmp(fh->value.pv, "STDERR") == 0) { fputc('\n', stderr); fflush(stderr); return; }
+        if (strcmp(fh->value.pv, "STDOUT") == 0) { fp_out(stdout, "", 0, FP_NL | FP_FLUSH, 1); return; }
+        if (strcmp(fh->value.pv, "STDERR") == 0) { fp_out(stderr, "", 0, FP_NL | FP_FLUSH, 1); return; }
     }
     if (fh->type == STRADA_FILEHANDLE && fh->value.fh) {
-        fputc('\n', fh->value.fh);
-        fflush(fh->value.fh);
-        strada_fh_writeback_sync(fh->value.fh);
+        int waited = 0;
+        if (strada_gil_on) fp_put_shared(fh->value.fh, fh, "", 0, FP_NL | FP_FLUSH, 1, NULL, &waited);
+        else { fputc('\n', fh->value.fh); fflush(fh->value.fh); }
+        if (!waited) strada_fh_writeback_sync(fh->value.fh);
     } else if (fh->type == STRADA_SOCKET && fh->value.sock) {
         char *none = NULL;
         socket_print(fh->value.sock, "", 0, &none, 1);
@@ -12771,10 +12878,16 @@ StradaValue* strada_close(StradaValue *sv) {
      * core::close() in line with the value-returning close family (close_fd,
      * closedir, socket_close), so it can be used in expression position. */
     if (sv && !STRADA_IS_TAGGED_INT(sv) && sv->type == STRADA_FILEHANDLE && sv->value.fh) {
-        if (shared_handle_release(sv->value.fh)) {
-            strada_close_fh_meta(sv->value.fh);
-        }
+        FILE *fp = sv->value.fh;
         sv->value.fh = NULL;
+        strada_fp_close_wait(fp);
+        if (shared_handle_release(fp)) {
+            /* the last of the output, and the end of a popen'd program */
+            int blk = strada_gil_on && strada_gil_file_blocks(fp);
+            if (blk) cc_blocking_enter();
+            strada_close_fh_meta(fp);
+            if (blk) cc_blocking_leave();
+        }
         return strada_new_int(1);
     }
     return strada_new_int(0);
@@ -13054,6 +13167,47 @@ StradaValue* strada_read_all_lines(StradaValue *fh) {
     return arr;
 }
 
+/* Up to n bytes (n > 0) from fp's position; malloc'd, one byte more than *got.
+ * NULL: out of memory (*err "...") or the handle was closed meanwhile (*err
+ * NULL). home: see strada_fp_write_wait. The buffer grows with what was read.
+ * Allocating n + 1 bytes first meant a length taken from input (a record
+ * header) ended the process with "out of memory" before a byte was read. */
+char *strada_fp_read(FILE *fp, void *const *home, int64_t n, size_t *got_out, const char **err) {
+    size_t want = (size_t)n, cap = want < 65536 ? want : 65536, got = 0;
+    *err = NULL;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) { *err = "fread: out of memory"; return NULL; }
+    FdWriter w;
+    int blk = strada_gil_on && (n >= FP_LONG || strada_gil_file_blocks(fp)) && fileno(fp) >= 0;
+    if (blk) {
+        fd_writer_begin(&w, fp, NULL);      /* a close waits for fd_writer_end */
+        w.is_file = 1;
+        if (*home != (void *)fp) { fd_writer_end(&w); free(buf); return NULL; }
+        cc_blocking_enter();
+    }
+    for (;;) {
+        size_t r = fread(buf + got, 1, cap - got, fp);
+        got += r;
+        if (got >= want || r == 0) break;
+        if (got == cap) {
+            size_t ncap = cap > want / 2 ? want : cap * 2;
+            char *nb = ncap < (size_t)UINT32_MAX ? (char *)realloc(buf, ncap + 1) : NULL;
+            if (!nb) {
+                *err = ncap < (size_t)UINT32_MAX ? "fread: out of memory" : "fread: more than 4 GB read into one string";
+                free(buf);
+                buf = NULL;
+                break;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+    }
+    if (blk) { cc_blocking_leave(); fd_writer_end(&w); }
+    if (buf) buf[got] = '\0';
+    *got_out = got;
+    return buf;
+}
+
 /* core::fread($fh, $n): up to n bytes from the CURRENT position, binary-safe.
  * (The one-argument form, strada_read_file, reads the whole file from the
  * start; a size argument used to be silently ignored.) */
@@ -13062,27 +13216,13 @@ StradaValue* strada_read_file_n(StradaValue *fh, int64_t n) {
         return strada_new_undef();
     }
     if (n <= 0) return strada_new_str("");
-    /* The buffer grows with what was read. Allocating n + 1 bytes first
-     * meant a length taken from input (a record header) ended the process
-     * with "out of memory" before a byte was read. */
-    size_t want = (size_t)n, cap = want < 65536 ? want : 65536, got = 0;
-    char *buf = (char *)malloc(cap + 1);
+    size_t got = 0;
+    const char *err = NULL;
+    strada_incref(fh);
+    char *buf = strada_fp_read(fh->value.fh, (void *const *)&fh->value.fh, n, &got, &err);
+    strada_decref(fh);
+    if (err) strada_die("%s", err);
     if (!buf) return strada_new_undef();
-    FILE *fp = fh->value.fh;
-    for (;;) {
-        size_t r = fread(buf + got, 1, cap - got, fp);
-        got += r;
-        if (got >= want || r == 0) break;
-        if (got == cap) {
-            size_t ncap = cap > want / 2 ? want : cap * 2;
-            if (ncap >= (size_t)UINT32_MAX) { free(buf); strada_die("fread: more than 4 GB read into one string"); }
-            char *nb = (char *)realloc(buf, ncap + 1);
-            if (!nb) { free(buf); { char m[96]; snprintf(m, sizeof(m), "fread: out of memory after %zu bytes", got); strada_die("%s", m); } }
-            buf = nb;
-            cap = ncap;
-        }
-    }
-    buf[got] = '\0';
     StradaValue *result = strada_new_str_len(buf, got);
     free(buf);
     return result;
@@ -13100,7 +13240,8 @@ static int64_t strada_fwrite_sv_impl(StradaValue *fh, StradaValue *data, int64_t
     const char *bytes = data ? strada_sv_raw_bytes(data, _tb, sizeof(_tb), &len, &owned) : "";
     if (!bytes) len = 0;
     if (has_limit && (uint64_t)n < (uint64_t)len) len = (size_t)n;
-    size_t written = len > 0 ? fwrite(bytes, 1, len, fh->value.fh) : 0;
+    size_t written = len == 0 ? 0 : strada_gil_on ? fp_put_shared(fh->value.fh, fh, bytes, len, 0, owned != NULL, NULL, NULL)
+                                                  : fwrite(bytes, 1, len, fh->value.fh);
     free(owned);
     return (int64_t)written;
 }
@@ -13119,7 +13260,8 @@ int64_t strada_write_file_n(StradaValue *fh, StradaValue *data, int64_t n) {
 
 void strada_write_file(StradaValue *fh, const char *content) {
     if (fh && !STRADA_IS_TAGGED_INT(fh) && fh->type == STRADA_FILEHANDLE && fh->value.fh && content) {
-        fputs(content, fh->value.fh);
+        if (strada_gil_on) fp_put_shared(fh->value.fh, fh, content, strlen(content), 0, 0, NULL, NULL);
+        else fputs(content, fh->value.fh);
     }
 }
 
@@ -13194,6 +13336,26 @@ static char *strada_read_stream_all(FILE *f, size_t hint, size_t *len_out) {
 }
 
 StradaValue* strada_slurp(const char *filename) {
+    char *path = NULL;
+    struct stat st;
+    if (strada_gil_on && stat(filename, &st) == 0 && !S_ISDIR(st.st_mode)
+        && (!S_ISREG(st.st_mode) || st.st_size >= FP_LONG) && (path = strdup(filename))) {
+        size_t n = 0;
+        char *all = NULL;
+        cc_blocking_enter();
+        FILE *fp = fopen(path, "rb"); strada_cloexec_fp(fp);
+        if (fp) {
+            all = strada_read_stream_all(fp, S_ISREG(st.st_mode) ? (size_t)st.st_size : 0, &n);
+            fclose(fp);
+        }
+        int e = errno;
+        cc_blocking_leave();
+        free(path);
+        StradaValue *r = all ? strada_new_str_len(all, n) : strada_new_undef();
+        free(all);
+        errno = e;
+        return r;
+    }
     FILE *f = fopen(filename, "rb"); strada_cloexec_fp(f);
     if (!f) {
         return strada_new_undef();
@@ -13240,7 +13402,17 @@ StradaValue* strada_slurp_fh(StradaValue *fh_sv) {
     }
     long start_pos = is_reg ? ftell(f) : -1;
     size_t total = 0;
+    FdWriter w;
+    int blk = strada_gil_on && (hint >= FP_LONG || strada_gil_file_blocks(f));
+    if (blk) {
+        strada_incref(fh_sv);               /* a close waits for fd_writer_end */
+        fd_writer_begin(&w, f, NULL);
+        w.is_file = 1;
+        if (fh_sv->value.fh != f) { fd_writer_end(&w); strada_decref(fh_sv); return strada_new_undef(); }
+        cc_blocking_enter();
+    }
     char *buf = strada_read_stream_all(f, hint, &total);
+    if (blk) { cc_blocking_leave(); fd_writer_end(&w); strada_decref(fh_sv); }
     if (!buf) return strada_new_undef();
     if (total == 0) {
         free(buf);
@@ -13287,8 +13459,12 @@ StradaValue* strada_slurp_fd(StradaValue *fd_sv) {
             buf_size = new_size;
         }
 
+        cc_blocking_enter();
         ssize_t n = read(fd, content + total_read, 1024);
-        if (n < 0 && errno == EINTR) continue;
+        int e = errno;
+        cc_blocking_leave();
+        errno = e;
+        if (n < 0 && e == EINTR) continue;
         if (n <= 0) {
             break;
         }
@@ -13327,13 +13503,45 @@ void strada_spew_len(const char *filename, const char *content, size_t len) {
 /* Returns 1 when the whole content was written, 0 otherwise (core::spew's
  * value, so callers can detect an unwritable path or a full disk). */
 int strada_spew_sv(const char *filename, StradaValue *content_sv) {
+    char *path = NULL;
+    int ok = 1;
+    if (strada_gil_on) {
+        size_t l = 0;
+        char b[256], *o = NULL;
+        struct stat st;
+        const char *c = strada_sv_raw_bytes(content_sv, b, sizeof(b), &l, &o);
+        if ((l >= FP_LONG || (stat(filename, &st) == 0 && !S_ISREG(st.st_mode))) && (path = strdup(filename))) {
+            /* long, or a FIFO or device: without the lock. The bytes of a plain
+             * string stay as they are while somebody else holds them. */
+            StradaString *ss = !o && c != b && l > 0 && !STRADA_IS_TAGGED_INT(content_sv) && content_sv->type == STRADA_STR
+                               && content_sv->value.pv == c ? SS_FROM_PV(c) : NULL;
+            if (ss) ss_incref(ss);
+            else if (!o && l > 0 && c != b) {
+                if ((o = malloc(l))) { memcpy(o, c, l); c = o; } else l = 0, ok = 0;
+            }
+            cc_blocking_enter();
+            FILE *f = fopen(path, "w"); strada_cloexec_fp(f);
+            if (!f) ok = 0;
+            else {
+                if (l > 0 && fwrite(c, 1, l, f) != l) ok = 0;
+                if (fclose(f) != 0) ok = 0;
+            }
+            int e = errno;
+            cc_blocking_leave();
+            if (ss) ss_decref(ss);
+            free(o);
+            free(path);
+            errno = e;
+            return ok;
+        }
+        free(o);
+    }
     FILE *f = fopen(filename, "w"); strada_cloexec_fp(f);
     if (!f) return 0;
     char _tb[256];
     size_t len = 0;
     char *owned = NULL;
     const char *content = strada_sv_raw_bytes(content_sv, _tb, sizeof(_tb), &len, &owned);
-    int ok = 1;
     if (len > 0 && fwrite(content, 1, len, f) != len) ok = 0;
     free(owned);
     if (fclose(f) != 0) ok = 0;
@@ -13354,8 +13562,10 @@ void strada_spew_fh(StradaValue *fh_sv, StradaValue *content_sv) {
     size_t len = 0;
     char *owned = NULL;
     const char *content = strada_sv_raw_bytes(content_sv, _tb, sizeof(_tb), &len, &owned);
-    if (len > 0) fwrite(content, 1, len, f);
-    strada_fh_writeback_sync(f);
+    int waited = 0;
+    if (strada_gil_on) fp_put_shared(f, fh_sv, content, len, 0, owned != NULL, NULL, &waited);
+    else if (len > 0) fwrite(content, 1, len, f);
+    if (!waited) strada_fh_writeback_sync(f);
     free(owned);
 }
 
@@ -13370,21 +13580,7 @@ void strada_spew_fd(StradaValue *fd_sv, StradaValue *content_sv) {
         return;
     }
 
-    char _tb[256];
-    size_t len = 0;
-    char *owned = NULL;
-    const char *content = strada_sv_raw_bytes(content_sv, _tb, sizeof(_tb), &len, &owned);
-    size_t written = 0;
-    while (written < len) {
-        ssize_t n = write(fd, content + written, len - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (n == 0) break;
-        written += (size_t)n;
-    }
-    free(owned);
+    strada_decref(strada_write_fd(fd_sv, content_sv));
 }
 
 /* ===== BUILT-IN FUNCTIONS ===== */
@@ -24076,7 +24272,7 @@ static void strada_pool_onexit(int status, void *arg) {
     pthread_mutex_unlock(&pool->queue_mutex);
     cc_blocking_leave();
     if (busy) {
-        fflush(NULL);
+        strada_flush_all();
         _exit(status);
     }
 }
@@ -34469,7 +34665,7 @@ StradaValue* strada_fork(void) {
      * Flush all buffered output streams first (as Perl does): otherwise a
      * child that exits normally would flush the buffer it inherited from the
      * parent, duplicating any output pending at fork time. */
-    fflush(NULL);
+    strada_flush_all();
     pid_t pid = fork();
     return strada_new_int(pid);
 #else
@@ -35079,6 +35275,7 @@ StradaValue* strada_dup2(StradaValue *oldfd_val, StradaValue *newfd_val) {
     int oldfd = strada_fd_num(oldfd_val);
     int newfd = strada_fd_num(newfd_val);
     int result = dup2(oldfd, newfd);
+    strada_fp_closed();                 /* a stream may write somewhere else now */
     return strada_new_int(result);
 }
 
@@ -35277,7 +35474,7 @@ static StradaValue* strada_system__n(StradaValue *cmd_val) {
     /* Returns -1 on fork failure, otherwise the exit status */
     char *cmd = strada_to_str(cmd_val);
 
-    fflush(NULL);  /* flush pending output before the child writes to the same handles */
+    strada_flush_all();  /* flush pending output before the child writes to the same handles */
     pid_t pid = strada_child_shell(cmd, NULL);
     free(cmd);
     if (pid == -1) return strada_new_int(-1);
@@ -35319,7 +35516,7 @@ StradaValue* strada_system_argv(StradaValue *program, StradaValue *args_arr) {
     char **argv = strada_argv_build(program, args_arr, &prog);
     if (!argv) return strada_new_int(-1);
 
-    fflush(NULL);  /* flush pending output before the child writes to the same handles */
+    strada_flush_all();  /* flush pending output before the child writes to the same handles */
     pid_t pid = fork();
     if (pid == -1) {
         int e = errno;
@@ -35466,7 +35663,8 @@ StradaValue* strada_write_fd(StradaValue *fd_val, StradaValue *data_val) {
      * one waits, on a copy of the bytes, and one writer at a time */
     struct stat st;
     int wait = strada_gil_on && fstat(fd, &st) == 0 && !S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode);
-    FdWriter w = { NULL, 0, NULL };
+    FdWriter w;
+    w.key = NULL;
     if (wait && !owned) {
         owned = malloc(len);
         if (owned) { memcpy(owned, data, len); data = owned; } else wait = 0;
@@ -35541,14 +35739,22 @@ StradaValue* strada_fdopen_read(StradaValue *fd_val) {
 
 StradaValue* strada_fsync(StradaValue *fd_val) {
     int fd = strada_fd_num(fd_val);
-    return strada_new_int(fsync(fd));
+    cc_blocking_enter();
+    int r = fsync(fd), e = errno;
+    cc_blocking_leave();
+    errno = e;
+    return strada_new_int(r);
 }
 
 StradaValue* strada_fdatasync(StradaValue *fd_val) {
     int fd = strada_fd_num(fd_val);
 #if defined(__APPLE__)
     /* macOS has no fdatasync; fsync is the closest portable equivalent. */
-    return strada_new_int(fsync(fd));
+    cc_blocking_enter();
+    int r = fsync(fd), e = errno;
+    cc_blocking_leave();
+    errno = e;
+    return strada_new_int(r);
 #else
     return strada_new_int(fdatasync(fd));
 #endif
@@ -38773,6 +38979,11 @@ StradaValue* strada_flush(StradaValue *fh) {
     if (!fh || STRADA_IS_TAGGED_INT(fh) || fh->type != STRADA_FILEHANDLE || !fh->value.fh) {
         return strada_new_int(0);
     }
+    if (strada_gil_on) {
+        int ok = 0;
+        fp_put_shared(fh->value.fh, fh, "", 0, FP_FLUSH, 1, &ok, NULL);
+        return strada_new_int(ok);
+    }
     return strada_new_int(fflush(fh->value.fh) == 0 ? 1 : 0);
 }
 
@@ -39375,6 +39586,12 @@ StradaValue* strada_fputc(StradaValue *ch, StradaValue *fh) {
         return strada_new_int(-1);
     }
     int c = (int)strada_to_int(ch);
+    if (strada_gil_on) {
+        char b = (char)c;
+        int ok = 0;
+        fp_put_shared(fh->value.fh, fh, &b, 1, 0, 0, &ok, NULL);
+        return strada_new_int(ok ? (unsigned char)c : EOF);
+    }
     int result = fputc(c, fh->value.fh);
     return strada_new_int(result);
 }
@@ -39431,6 +39648,14 @@ StradaValue* strada_fputs(StradaValue *str, StradaValue *fh) {
     size_t len = 0;
     char *owned = NULL;
     const char *s = strada_sv_raw_bytes(str, _tb, sizeof(_tb), &len, &owned);
+    if (__builtin_expect(strada_gil_on, 0)) {
+        int ok = 0, waited = 0;
+        fp_put_shared(fh->value.fh, fh, s, len, 0, owned != NULL, &ok, &waited);
+        free(owned);
+        if (waited) return strada_new_int(ok ? 1 : -1);
+        strada_fh_writeback_sync(fh->value.fh);
+        return strada_new_int(ok && !ferror(fh->value.fh) ? 1 : -1);
+    }
     size_t written = len > 0 ? fwrite(s, 1, len, fh->value.fh) : 0;
     strada_fh_writeback_sync(fh->value.fh);
     free(owned);
@@ -39570,6 +39795,8 @@ StradaValue* strada_pclose(StradaValue *fh) {
     FILE *fp = fh->value.fh;
     fh_meta_remove(fp);  /* Remove meta before pclose to prevent double-close in free_value */
     fh->value.fh = NULL;  /* Mark as closed (before the wait: another thread must not reuse fp) */
+    strada_fp_close_wait(fp);
+    strada_fp_closed();
     io_block_enter(fh);   /* pclose waits for the child to exit */
     int status = pclose(fp);
     io_block_leave(fh);
@@ -47790,7 +48017,7 @@ void strada_printf_list(StradaValue *all) {
     for (size_t i = fi + 1; i < n; i++) strada_array_push(rest->value.av, av->elements[av->head + i]);
     StradaValue *out = strada_sprintf_sv_arr(fmt, rest);
     strada_cleanup_push(out);
-    if (fh) strada_print_fh(out, fh); else { strada_print(out); fflush(stdout); }
+    if (fh) strada_print_fh(out, fh); else { strada_print(out); fp_out(stdout, "", 0, FP_FLUSH, 1); }
     strada_cleanup_pop_decref(out);
     strada_cleanup_pop_decref(rest);
 }

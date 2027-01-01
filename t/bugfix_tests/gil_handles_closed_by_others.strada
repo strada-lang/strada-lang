@@ -1,0 +1,30 @@
+# EXPECT: done
+# Threads that share, close, replace and drop handles while others write to
+# them. In the VM a handle closed with core::pclose kept naming the closed
+# stream until the program behind it had ended: another thread wrote to freed
+# memory ("double free or corruption").
+func main() int {
+    my array @h = (); my int $stop = 0; my array @t = ();
+    for (1 .. 4) { push(@h, core::popen("cat >/dev/null", "w")); }
+    foreach my $k (1 .. 6) {
+        push(@t, thread::create(func () {
+            my int $r = $k * 7919;
+            while ($stop == 0) {
+                $r = ($r * 1103515245 + 12345) % 2147483648;
+                my int $i = ($r >> 8) % 4; my int $op = ($r >> 12) % 12;
+                my scalar $f = $h[$i];
+                if ($op == 0) { core::close($f); $h[$i] = core::popen("cat >/dev/null", "w"); }
+                elsif ($op == 1) { $h[$i] = core::open("/dev/null", "w"); }
+                elsif ($op == 2) { core::pclose($f); $h[$i] = core::popen("sleep 0.01; cat >/dev/null", "w"); }
+                elsif ($op < 6) { say($h[$i], "a" x ($r % 90000)); }
+                elsif ($op < 8) { print($h[$i], "b" x ($r % 200)); core::flush($h[$i]); }
+                elsif ($op < 9) { core::fputs("c" x ($r % 100000), $f); }
+                elsif ($op < 10) { core::system("true"); }
+                else { core::fwrite($h[$i], "d" x ($r % 70000)); }
+            }
+        }));
+    }
+    core::usleep(1500000); $stop = 1;
+    foreach my scalar $j (@t) { thread::join($j); }
+    say("done"); return 0;
+}
