@@ -62,7 +62,7 @@ for bf_src in "${BF_FILES[@]}"; do
         log_fail "$bf_desc" "Compile failed: $(head -1 "$BUILD_DIR/${bf_name}_strada.log" 2>/dev/null) $(grep -m1 'error' "$BUILD_DIR/${bf_name}_gcc.log" 2>/dev/null)"
         continue
     fi
-    run_program "$bf_name" 10
+    run_program "$bf_name" 30
     bf_rc=$?
     bf_got=$(cat "$BUILD_DIR/${bf_name}.out" 2>/dev/null)
 

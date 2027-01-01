@@ -35839,6 +35839,7 @@ StradaValue* strada_bless_cached(StradaValue *ref, char *interned_pkg_name) {
         oop_unlock();
     }
     StradaMetadata *meta = strada_ensure_meta(ref);
+    if (__builtin_expect(!meta, 0)) return ref;
     if (meta->blessed_package && !meta->blessed_immortal) {
         strada_intern_release(meta->blessed_package);
     }
@@ -35952,14 +35953,18 @@ StradaValue* strada_bless(StradaValue *ref, const char *package) {
         if (!strada_threading_active) bless_last_pkg = interned;
     }
 
+    /* A shared value (the undef of a missing element, a standard handle)
+     * cannot carry a class: it comes back as it is. */
+    StradaMetadata *meta = strada_ensure_meta(ref);
+    if (__builtin_expect(!meta, 0)) return ref;
+
     /* Free old blessed_package if exists (skip release when immortal/cached) */
-    if (SV_BLESSED(ref) && !ref->meta->blessed_immortal) {
-        strada_intern_release(ref->meta->blessed_package);
+    if (meta->blessed_package && !meta->blessed_immortal) {
+        strada_intern_release(meta->blessed_package);
     }
 
     /* Set the blessed package — interned STICKY: pointer-identity-keyed
      * dispatch caches require class-name pointers to be stable forever. */
-    StradaMetadata *meta = strada_ensure_meta(ref);
     meta->blessed_package = (char *)interned;
     meta->blessed_immortal = 1;
 

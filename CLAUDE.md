@@ -6455,6 +6455,11 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   `add_pattern_const`, `compile_rx_dynamic_pattern`, `vm_subst_native`): a new flag goes in
   all of them. Test `regex_xx_flag`.
 
+- **`bless` of a value that cannot carry a class (2027-01-01)**: a standard handle or
+  the shared undef of a missing element comes back unchanged, as in the VM (compiled
+  code crashed). `strada_ensure_meta` gives NULL for such a value: test its result
+  unless the value was just made. Test `bless_shared_value`.
+
 ### Stack Traces and Introspection
 
 - Uncaught exceptions automatically print stack traces

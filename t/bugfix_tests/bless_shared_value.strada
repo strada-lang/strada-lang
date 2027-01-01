@@ -1,0 +1,32 @@
+# EXPECT: []|[]|[]|[]|[] undef|[Dog] woof|alive
+# bless() of a value that cannot carry a class (a standard handle, the shared
+# undef that a missing or undef element reads as) returns it unchanged.
+# Compiled code wrote through a NULL pointer and crashed; the VM did this
+# already.
+package Dog;
+func speak($self) str { return "woof"; }
+
+package main;
+func main() int {
+    my array @out = ();
+    my scalar $a = bless(STDIN, "X");
+    push(@out, "[" . ref($a) . "]");
+    my scalar $h = STDOUT;
+    my scalar $b = bless($h, "X");
+    push(@out, "[" . ref($b) . "]");
+    my array @l = (undef, 1);
+    my scalar $c = bless($l[0], "X");
+    push(@out, "[" . ref($c) . "]");
+    my scalar $d = bless($l[9], "X");
+    push(@out, "[" . ref($d) . "]");
+    my hash %h = ();
+    bless($h{"no"}, "X");
+    # the shared undef did not take the class
+    my scalar $u = $h{"other"};
+    push(@out, "[" . ref($u) . "] " . (defined($u) ? "defined" : "undef"));
+    my scalar $o = bless({}, "Dog");
+    push(@out, "[" . ref($o) . "] " . $o->speak());
+    push(@out, "alive");
+    say(join("|", @out));
+    return 0;
+}
