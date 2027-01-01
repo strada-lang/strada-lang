@@ -71,4 +71,5 @@ with cf.ProcessPoolExecutor(int(os.environ.get('JOBS', '2'))) as ex:
         for k in r:
             tot[k[0]] = tot.get(k[0], 0) + 1
             if k[0] != 'SKIP': print('## %s %d c%d.%d\n%s' % k, flush=True)
+if 'W' not in os.environ: __import__('shutil').rmtree(W, ignore_errors=True)   # W=DIR keeps the programs
 print('TOTAL', {k: v for k, v in tot.items() if k != 'SKIP'}, 'not run: %d' % tot.get('SKIP', 0), file=sys.stderr)

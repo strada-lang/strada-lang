@@ -972,6 +972,12 @@ Gotchas:
   in the VM. `core::_exit` was compiled-only until this change (VM:
   `BUILTIN_CORE__EXIT`). Tests: `examples/test_parallel_fork.strada` (33 checks,
   in `t/t_core.sh` and the parity run), `t/bugfix_tests/parallel_fork_child_exits_once.strada`.
+  Messages (2027-01-01): `start` also makes a socket pair; `$job->send` / `recv` /
+  `ended` / `close_send`, `Parallel::Fork::send` / `recv` / `ended` in the child.
+  A sender that has to wait reads what arrives, and `result` reads the child's
+  messages while it waits, so neither blocks the other for ever. A child closes
+  the parent's ends of other jobs (`%ends`), or their children would never see
+  the end.
 - **`lib/Async/Scope.strada`**, **`lib/Async/Actor.strada`** — structured concurrency + actors (see Async/Await).
 
 **Perl-compatible modules (2026-11-20)**: `Getopt::Long` (rewritten to Perl's

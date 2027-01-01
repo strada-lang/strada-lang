@@ -190,6 +190,77 @@ func main() int {
        && index(thrown(func () { Parallel::Fork::thaw(""); }), "damaged data") >= 0,
        "thaw rejects damaged data");
 
+    # --- messages while a job runs
+    my $w = Parallel::Fork::start(func ($k) {
+        my int $n = 0;
+        while (my $m = Parallel::Fork::recv()) { Parallel::Fork::send({ "r" => $m->{"v"} * $k, "o" => $m->{"o"} }); $n++; }
+        return "did " . $n;
+    }, 3);
+    my int $sum = 0;
+    for (my int $i = 1; $i <= 100; $i++) {
+        $w->send({ "v" => $i, "o" => Pair::new($i, 1) });
+        my $r = $w->recv();
+        $sum += $r->{"r"} + $r->{"o"}->sum();
+    }
+    ok($sum == 15150 + 5150 && $w->ended() == 0 && $w->result() eq "did 100", "a worker is sent work and answers, objects included");
+
+    # both sides send 3 MB before either reads; result() reads for the child
+    my $both = Parallel::Fork::start(func () {
+        for (my int $i = 0; $i < 3; $i++) { Parallel::Fork::send("c" x 1000000); }
+        my int $n = 0;
+        while (defined(my $m = Parallel::Fork::recv())) { $n += length($m); }
+        for (my int $i = 0; $i < 3; $i++) { Parallel::Fork::send("\x{263A}" . $i); }
+        return $n;
+    });
+    for (my int $i = 0; $i < 3; $i++) { $both->send("p" x 1000000); }
+    my $bn = $both->result();
+    my array @late = ();
+    while (defined(my $m = $both->recv())) { push(@late, length($m)); }
+    ok($bn == 3000000 && join(",", @late) eq "1000000,1000000,1000000,2,2,2" && $both->ended() == 1, "both sides may send a lot at once, messages outlive the job");
+
+    my $late_job = Parallel::Fork::start(func () { Parallel::Fork::recv(); core::usleep(100000); Parallel::Fork::send(0); return 1; });
+    my int $t0 = core::mono_ms();
+    my $none = $late_job->recv(30);
+    my int $waited = core::mono_ms() - $t0;
+    my $now = $late_job->recv(0);
+    $late_job->close_send();
+    my $zero = $late_job->recv(5000);
+    ok(!defined($none) && $waited >= 29 && !defined($now) && defined($zero) && $zero == 0 && !defined($late_job->recv()) && $late_job->result() == 1,
+       "recv with a time limit, a false value, close_send");
+
+    # a second job does not keep the first one's line open, nor the reverse
+    my $k1 = Parallel::Fork::start(func () { my int $n = 0; while (Parallel::Fork::recv()) { $n++; } return $n; });
+    my $k2 = Parallel::Fork::start(func () { my int $n = 0; while (Parallel::Fork::recv()) { $n++; } return $n; });
+    $k1->send("a"); $k2->send("b"); $k1->send("c");
+    ok($k1->result() == 2 && $k2->result() == 1, "several jobs at once");
+
+    my $dead = Parallel::Fork::start(func () { Parallel::Fork::send("x"); core::_exit(4); return 1; });
+    my $first = $dead->recv();
+    my $end = $dead->recv();
+    my $e1 = thrown(func () { $dead->send("more"); });
+    my $e2 = thrown(func () { $dead->result(); });
+    ok($first eq "x" && !defined($end) && index($e1, "has ended") >= 0 && index($e2, "status 4") >= 0, "a child that dies");
+
+    ok(index(thrown(func () { Parallel::Fork::send(1); }), "parent to talk to") >= 0
+       && index(thrown(func () { Parallel::Fork::run(func () { Parallel::Fork::recv(); return 1; }); }), "parent to talk to") >= 0
+       && index(thrown(func () { $w->send(1); }), "no more messages") >= 0
+       && index(thrown(func () { my $j = Parallel::Fork::start(func () { return 1; }); $j->send(undef); }), "undef") >= 0,
+       "errors of send and recv");
+
+    # a job's own jobs
+    my $outer = Parallel::Fork::start(func () {
+        my $in = Parallel::Fork::start(func () { my $v = Parallel::Fork::recv(); Parallel::Fork::send($v . "!"); return 1; });
+        $in->send(Parallel::Fork::recv());
+        Parallel::Fork::send($in->recv());
+        return $in->result();
+    });
+    $outer->send("deep");
+    ok($outer->recv() eq "deep!" && $outer->result() == 1, "a job talks to jobs of its own");
+
+    core::signal("USR1", "IGNORE");
+    my $was = core::signal("USR1", "DEFAULT");
+    ok($was eq "IGNORE" && !defined(core::signal("USR1", "DEFAULT")), "core::signal says that a signal was ignored");
+
     say("1.." . $tests);
     return 0;
 }

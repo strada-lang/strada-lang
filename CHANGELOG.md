@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`Parallel::Fork`: a job and its parent can talk while it runs**:
+  `$job->send($value)` / `$job->recv()`, and `Parallel::Fork::send` / `recv` in
+  the child, for workers that stay and are given their work piece by piece.
+- `core::signal` returns "IGNORE" when the signal was being ignored (it was
+  undef, so the earlier state could not be put back).
 - **Threads: writing to a socket or `core::write_fd`, and every `ssl::` call,
   let other threads run while they wait.** One client that did not read, or a
   slow TLS server, stopped the whole program. Messages of several threads to

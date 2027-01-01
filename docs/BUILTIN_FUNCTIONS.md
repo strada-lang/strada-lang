@@ -470,7 +470,7 @@ Use `core::` in user code. `sys::` is a legacy alias (the compiler normalizes
 
 | Function | Signature | Description |
 |---|---|---|
-| `core::signal(name, handler)` | `str, scalar → int` | Install signal handler. handler can be a code ref or "IGNORE"/"DEFAULT". A number other than 0 is refused as a handler (it was taken as a function address). |
+| `core::signal(name, handler)` | `str, scalar → int` | Install signal handler. handler can be a code ref or "IGNORE"/"DEFAULT". Returns what was there before: the handler, "IGNORE", or undef (default). A number other than 0 is refused as a handler (it was taken as a function address). |
 | `core::raise(sig)` | `int → int` | raise(3). |
 | `core::sigprocmask(how, \@signals)` | `int, array → int` | sigprocmask(2) with an array of signal numbers; 0 on success. |
 

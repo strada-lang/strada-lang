@@ -34855,7 +34855,8 @@ StradaValue* strada_signal(StradaValue *sig_name, StradaValue *handler) {
      * - A function reference: \&my_handler or closure
      * - "IGNORE" string: ignore the signal
      * - "DEFAULT" / undef: restore default behavior
-     * Returns the previous handler or undef
+     * Returns the previous handler, "IGNORE" when the signal was ignored,
+     * or undef: what puts the earlier state back
      */
     char _tb[256];
     const char *name = strada_to_str_buf(sig_name, _tb, sizeof(_tb));
@@ -34913,6 +34914,8 @@ StradaValue* strada_signal(StradaValue *sig_name, StradaValue *handler) {
     /* Store previous handler/closure for return value */
     void *old_handler = strada_signal_handlers[signum];
     StradaValue *old_closure = strada_signal_closures[signum];
+    struct sigaction old_sa;
+    int was_ign = sigaction(signum, NULL, &old_sa) == 0 && old_sa.sa_handler == SIG_IGN;
 
     if (!h || (!STRADA_IS_TAGGED_INT(h) && h->type == STRADA_UNDEF)) {
         strada_sig_pending[signum] = 0;
@@ -34961,6 +34964,7 @@ StradaValue* strada_signal(StradaValue *sig_name, StradaValue *handler) {
     if (old_handler) {
         return strada_cpointer_new(old_handler);
     }
+    if (was_ign) return strada_new_str("IGNORE");
     return strada_new_undef();
 }
 

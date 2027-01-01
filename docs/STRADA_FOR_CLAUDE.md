@@ -1787,6 +1787,10 @@ my @out = Parallel::Fork::map(func ($x) { return work($x); }, \@items);   # inpu
 - `map` takes an optional worker count (default `core::nproc()`).
 - Open database connections inside the job, not before it.
 - `Parallel::Fork::freeze($v)` / `thaw($bytes)` are the encoding on its own.
+- Messages while a `start` job runs: `$job->send($v)` / `$job->recv()` in the
+  parent, `Parallel::Fork::send($v)` / `Parallel::Fork::recv()` in the child.
+  `recv` waits and gives undef when the other side has ended; `recv($ms)` waits
+  at most that long. `$job->result()` ends the child's `recv` loop.
 
 ---
 

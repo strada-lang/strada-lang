@@ -20,13 +20,25 @@ Parallel::Fork - run functions in child processes and get their results back
     # A parallel map: results in input order.
     my @sizes = Parallel::Fork::map(func ($path) { return count_lines($path); }, \@paths);
 
+    # A worker that stays, and is sent its work piece by piece.
+    my $job = Parallel::Fork::start(func () {
+        my $rules = load_rules();
+        while (my $line = Parallel::Fork::recv()) {
+            Parallel::Fork::send({ line => $line, hit => $rules->check($line) });
+        }
+        return "done";
+    });
+    $job->send("first line");
+    say($job->recv()->{"hit"});
+    say($job->result());                  # ends the worker's loop
+
 =head1 DESCRIPTION
 
 Each job runs in a forked child process, so jobs run on separate CPU cores
 at full single-thread speed and nothing needs a lock. The child starts as a
 copy of the parent: it sees every variable the parent had at that moment.
 What it changes stays in the child; only the value the function returns
-comes back.
+comes back, and what the two sides L<send each other|/MESSAGES> while the job runs.
 
 The result travels through a pipe. These kinds of value can be returned (and
 thrown): undef, integers, numbers, strings (character and byte strings,
@@ -63,6 +75,10 @@ without a result (killed by a signal, or it called C<core::exit>), C<result>
 throws a message saying so. Calling C<result> again returns the same value
 or throws the same error.
 
+C<result> ends the messages to the child: its C<recv> gives undef once it has
+read what was sent. Messages the child sent are kept and can still be read
+with C<recv> afterwards.
+
 =head2 $job->pid()
 
 The child's process id.
@@ -88,6 +104,46 @@ the value back. Useful for saving a structure with its objects to a file or
 sending it over a socket. C<thaw> throws on bytes that C<freeze> did not
 make.
 
+=head1 MESSAGES
+
+A job made by C<start> and its parent can send each other messages while the
+job runs. A message is any value a job can return, except undef; it arrives
+whole, as a copy, in the order of sending.
+
+In the parent:
+
+=head2 $job->send($value)
+
+Sends the child a message. Throws when the child has ended, and after
+C<close_send> or C<result>.
+
+=head2 $job->recv($ms)
+
+The next message from the child. Without C<$ms> it waits for one, and undef
+means that the child has ended and every message was read (C<result> then
+says how it ended). With C<$ms> it waits at most that many milliseconds (0:
+not at all), and undef can also mean that there is none yet: ask C<ended>.
+
+=head2 $job->ended()
+
+1 when the child has ended and every message from it was read, as far as
+C<recv> has seen; otherwise 0.
+
+=head2 $job->close_send()
+
+No more messages to the child: its C<recv> gives undef after the last one.
+
+In the child, the same with the parent as the other side:
+
+=head2 Parallel::Fork::send($value), Parallel::Fork::recv($ms), Parallel::Fork::ended()
+
+They throw in a process that C<start> did not make (in a C<map> or C<run> job
+too).
+
+Sending waits when the other side has not read much for a while (about 200 KB).
+It reads what arrives meanwhile, so two sides that both send do not block each
+other. Several jobs are served by asking each in turn with a short C<$ms>.
+
 =head1 NOTES
 
 The child leaves with C<core::_exit> when its function returns: the
@@ -106,7 +162,7 @@ that called C<start> exists.
 =cut
 
 package Parallel::Fork;
-version "1.0.0";
+version "1.1.0";
 
 # ---------------------------------------------------------------- encoding
 #
@@ -289,6 +345,147 @@ func thaw(scalar $bytes) scalar {
     return $v;
 }
 
+# ---------------------------------------------------------------- messages
+#
+# One pair of connected sockets per start(). An end is a hash: fd, buf (bytes
+# read and not taken yet, from pos on), eof (the other side will send no
+# more), done (this side will send no more), pid (the process it belongs to).
+# A message is its length in 8 bytes, then what freeze() made.
+
+my scalar $up = undef;              # in a child: its end
+my hash %ends = ();                 # the parent ends open in this process, by fd
+
+private func end_new(int $fd) scalar {
+    # Writing must not wait: see end_send.
+    my int $nonblock = core::uname()->{"sysname"} eq "Linux" ? 2048 : 4;
+    core::fcntl($fd, 4, core::fcntl($fd, 3, 0) | $nonblock);
+    return { "fd" => $fd, "buf" => "", "pos" => 0, "eof" => 0, "done" => 0, "pid" => core::getpid() };
+}
+
+private func end_mine(scalar $c) void {
+    if (!defined($c)) { throw "Parallel::Fork: only a job made by start() has a parent to talk to"; }
+    if ($c->{"pid"} != core::getpid()) { throw "Parallel::Fork: this job belongs to another process"; }
+}
+
+# Waits up to $ms (-1: for ever) for something to read, or with $out for room
+# to write, and reads what is there. 1: there is room to write.
+private func end_wait(scalar $c, int $out, int $ms) int {
+    my int $ev = ($c->{"eof"} ? 0 : 1) | ($out ? 4 : 0);
+    my array @f = ({ "fd" => $c->{"fd"}, "events" => $ev, "revents" => 0 });
+    if (core::poll(\@f, $ms) <= 0) { return 0; }
+    my int $got = $f[0]->{"revents"};
+    if (!$c->{"eof"} && ($got & ~4)) {
+        my str $d = core::read_fd($c->{"fd"}, 262144);
+        if (core::byte_length($d) == 0) {
+            $c->{"eof"} = 1;
+        } else {
+            if ($c->{"pos"} > 0 && $c->{"pos"} * 2 >= length($c->{"buf"})) {
+                $c->{"buf"} = substr($c->{"buf"}, $c->{"pos"});
+                $c->{"pos"} = 0;
+            }
+            $c->{"buf"} .= $d;
+        }
+    }
+    return ($got & ~1) ? 1 : 0;
+}
+
+private func end_send(scalar $c, scalar $value) void {
+    end_mine($c);
+    if (!defined($value)) { throw "Parallel::Fork: undef cannot be sent as a message"; }
+    if ($c->{"done"}) { throw "Parallel::Fork: no more messages can be sent to this job"; }
+    my str $data = freeze($value);
+    $data = core::pack("Q>", length($data)) . $data;
+    my int $at = 0;
+    my int $len = length($data);
+    # A side that is gone must be an error here, not the signal that ends us.
+    my scalar $old = core::signal("PIPE", "IGNORE");
+    while ($at < $len) {
+        my int $n = core::write_fd($c->{"fd"}, $at == 0 ? $data : substr($data, $at));
+        if ($n > 0) { $at += $n; next; }
+        if (core::errno() != 11 && core::errno() != 35) { last; }     # EAGAIN: full
+        end_wait($c, 1, -1);
+    }
+    core::signal("PIPE", $old // "DEFAULT");
+    if ($at < $len) { throw "Parallel::Fork: the other process has ended"; }
+}
+
+private func end_take(scalar $c) scalar {
+    my int $have = length($c->{"buf"}) - $c->{"pos"};
+    if ($have < 8) { return undef; }
+    my ($n) = core::unpack("Q>", substr($c->{"buf"}, $c->{"pos"}, 8));
+    if ($have - 8 < $n) { return undef; }
+    my str $data = substr($c->{"buf"}, $c->{"pos"} + 8, $n);
+    $c->{"pos"} += 8 + $n;
+    if ($have - 8 == $n) { $c->{"buf"} = ""; $c->{"pos"} = 0; }
+    return thaw($data);
+}
+
+private func end_recv(scalar $c, int $ms) scalar {
+    end_mine($c);
+    my int $until = core::mono_ms() + $ms;
+    while (1) {
+        my scalar $v = end_take($c);
+        if (defined($v) || $c->{"eof"}) { return $v; }
+        my int $left = -1;
+        if ($ms >= 0) {
+            $left = $until - core::mono_ms();
+            if ($left < 0) { $left = 0; }
+        }
+        end_wait($c, 0, $left);
+        if ($left == 0) { return end_take($c); }
+    }
+    return undef;
+}
+
+private func end_ended(scalar $c) int {
+    end_mine($c);
+    if (!$c->{"eof"}) { return 0; }
+    my int $have = length($c->{"buf"}) - $c->{"pos"};
+    if ($have < 8) { return 1; }
+    my ($n) = core::unpack("Q>", substr($c->{"buf"}, $c->{"pos"}, 8));
+    return $have - 8 < $n ? 1 : 0;
+}
+
+private func end_done(scalar $c) void {
+    if (!$c->{"done"}) { $c->{"done"} = 1; core::shutdown($c->{"fd"}, 1); }
+}
+
+private func end_close(scalar $c) void {
+    if ($c->{"fd"} < 0) { return; }
+    delete($ends{$c->{"fd"}});
+    core::close_fd($c->{"fd"});
+    $c->{"fd"} = -1;
+    $c->{"eof"} = 1;
+    $c->{"done"} = 1;
+}
+
+func send(scalar $value) void { end_send($up, $value); }
+func recv(int $ms = -1) scalar { return end_recv($up, $ms); }
+func ended() int { return end_ended($up); }
+
+# What the Job class below uses.
+func _job_end(scalar $job, str $what, scalar $arg = undef) scalar {
+    my scalar $c = $job->{"end"};
+    if ($what eq "send") { end_send($c, $arg); return undef; }
+    if ($what eq "recv") { return end_recv($c, $arg); }
+    if ($what eq "ended") { return end_ended($c); }
+    if ($what eq "close_send") { end_mine($c); end_done($c); return undef; }
+    if (!defined($c)) { return undef; }
+    if ($what eq "close") { end_close($c); return undef; }
+    # "finish": no more messages to the child; read its messages until its
+    # result (or its end) arrives, so that it never waits for us.
+    end_mine($c);
+    end_done($c);
+    while (1) {
+        my array @f = ({ "fd" => $job->{"fd"}, "events" => 1, "revents" => 0 },
+                       { "fd" => $c->{"eof"} ? -1 : $c->{"fd"}, "events" => 1, "revents" => 0 });
+        if (core::poll(\@f, -1) <= 0) { next; }
+        if ($f[1]->{"revents"}) { end_wait($c, 0, 0); next; }
+        if ($f[0]->{"revents"}) { return undef; }
+    }
+    return undef;
+}
+
 # ---------------------------------------------------------------- processes
 
 private func frame(str $status, scalar $value) str {
@@ -318,7 +515,7 @@ private func child_main(int $wfd, scalar $fn, scalar $args) void {
     core::_exit(0);
 }
 
-private func start_job(scalar $fn, scalar $args) scalar {
+private func start_job(scalar $fn, scalar $args, int $talk = 0) scalar {
     # Output buffered before the fork would otherwise be written by both.
     core::flush(STDOUT);
     core::flush(STDERR);
@@ -326,26 +523,47 @@ private func start_job(scalar $fn, scalar $args) scalar {
     if (!defined($pipe) || ref($pipe) ne "ARRAY") { throw "Parallel::Fork: cannot create a pipe"; }
     my int $rfd = $pipe->[0];
     my int $wfd = $pipe->[1];
+    my scalar $pair = undef;
+    if ($talk) {
+        $pair = core::socketpair();
+        if (!defined($pair)) {
+            core::close_fd($rfd);
+            core::close_fd($wfd);
+            throw "Parallel::Fork: cannot create a socket pair";
+        }
+    }
     my int $pid = core::fork();
     if ($pid < 0) {
         core::close_fd($rfd);
         core::close_fd($wfd);
+        if ($talk) { core::close_fd($pair->[0]); core::close_fd($pair->[1]); }
         throw "Parallel::Fork: fork failed";
     }
     if ($pid == 0) {
         core::close_fd($rfd);
+        # The ends of this process's parent: held open here, the other side
+        # would never see that its partner is gone.
+        foreach my $fd (keys(%ends)) { core::close_fd(int($fd)); }
+        %ends = ();
+        if (defined($up)) { core::close_fd($up->{"fd"}); $up = undef; }
+        if ($talk) { core::close_fd($pair->[0]); $up = end_new($pair->[1]); }
         child_main($wfd, $fn, $args);
     }
     # Closed here at once: a later child must not inherit this write end,
     # or this job's pipe would never reach end of file.
     core::close_fd($wfd);
-    my hash %job = ("pid" => $pid, "fd" => $rfd, "state" => 0, "value" => undef);
+    my hash %job = ("pid" => $pid, "fd" => $rfd, "state" => 0, "value" => undef, "owner" => core::getpid());
+    if ($talk) {
+        core::close_fd($pair->[1]);
+        $job{"end"} = end_new($pair->[0]);
+        $ends{$pair->[0]} = 1;
+    }
     return bless(\%job, "Parallel::Fork::Job");
 }
 
 func start(scalar $fn, scalar ...@args) scalar {
     my array @copy = @args;
-    return start_job($fn, \@copy);
+    return start_job($fn, \@copy, 1);
 }
 
 func run(scalar $fn, scalar ...@args) scalar {
@@ -413,11 +631,17 @@ func kill(scalar $self, int $signal = 15) int {
     return core::kill($self->{"pid"}, $signal);
 }
 
+func send(scalar $self, scalar $value) void { Parallel::Fork::_job_end($self, "send", $value); }
+func recv(scalar $self, int $ms = -1) scalar { return Parallel::Fork::_job_end($self, "recv", $ms); }
+func ended(scalar $self) int { return Parallel::Fork::_job_end($self, "ended"); }
+func close_send(scalar $self) void { Parallel::Fork::_job_end($self, "close_send"); }
+
 # state: 0 running, 1 finished with a value, 2 finished with an error
 func result(scalar $self) scalar {
     if ($self->{"state"} == 0) {
         # Read to end of file first: a child with more than a pipe buffer
         # of result is still writing, and must not be waited for yet.
+        Parallel::Fork::_job_end($self, "finish");
         my str $buf = core::read_all_fd($self->{"fd"});
         core::close_fd($self->{"fd"});
         my int $st = core::waitpid($self->{"pid"}, 0);
@@ -449,6 +673,8 @@ func result(scalar $self) scalar {
 # A job dropped without result(): do not leak the pipe or leave a zombie
 # when the child has already finished.
 func DESTROY(scalar $self) void {
+    if ($self->{"owner"} != core::getpid()) { return; }
+    Parallel::Fork::_job_end($self, "close");
     if ($self->{"state"} == 0) {
         $self->{"state"} = 2;
         $self->{"value"} = "Parallel::Fork: job was dropped";

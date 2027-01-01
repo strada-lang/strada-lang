@@ -657,7 +657,7 @@ Standard modules live under `lib/`. Check there before adding dependencies or
 reimplementing a facility. Notable modules include `JSON`, `YAML`, `DateTime`,
 `List::Util`, `Getopt::Long`, `Test`, `Exception`, `DBI`, `LWP`, `Template`,
 `Text::CSV`, `Digest::MD5`, `Digest::SHA` and `Parallel::Fork` (jobs in child
-processes: `run`, `start`/`result`, `map`), plus Perl-compatible
+processes: `run`, `start`/`result`, `map`, messages with `send`/`recv`), plus Perl-compatible
 `File::Basename`, `File::Temp`, `File::Spec`, `File::Path`, `File::Copy`,
 `Cwd`, `Carp`, `Scalar::Util`, `Data::Dumper`, `Storable` (Perl's file format),
 `Encode`, `MIME::Base64`, `Time::Local`, `Time::Piece`, `Text::Wrap`,
