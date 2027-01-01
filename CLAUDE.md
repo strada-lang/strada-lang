@@ -35,7 +35,7 @@ Strada is a strongly-typed programming language inspired by Perl. It compiles to
 Before every push, with nothing skipped (no `--cached`, no `QUICK`). It copies
 the files as they are now (new ones too) to `~/.cache/strada/gate/tree`
 (`GATE_DIR`), builds there and runs every step, so work can go on in this tree.
-About 11 minutes on 16 cores; one gate at a time. Results:
+About 9 minutes on 16 cores; one gate at a time. Results:
 `~/.cache/strada/gate/log/sum`, one log per step. It ends with `GATE PASSED` or
 `GATE FAILED` (exit 1).
 
@@ -625,8 +625,9 @@ run WITHOUT it before pushing.
   `stradac` there, and tested an installed one.
 - Times on 16 cores, `-O0`: suite 75 s (its floor is `t/jobs_test`, 55 s of
   real waiting), leak tests 95 s, parity `--jit-both` 12 s, interpreter tests
-  1 s, bench gate 55 s, `t/operand_hold_matrix` 3.5 minutes. Its programs link one shared
-  ASan runtime with a precompiled header; it is still one program per case.
+  1 s, bench gate 55 s, `t/operand_hold_matrix` 2 minutes. Its programs link one shared
+  ASan runtime with a precompiled header; 20 cases are compiled as one program
+  (`group.py`), and each runs as a process of its own.
 - Needed besides the build's own packages: valgrind and libc6-dbg, libperl-dev,
   zip, unzip, python3. Tests of a missing server or tool skip.
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The full gate: everything that must pass before a push (CLAUDE.md, "The full gate").
 #
-#   t/gate.sh               all steps (about 11 minutes on 16 cores)
+#   t/gate.sh               all steps (about 9 minutes on 16 cores)
 #   t/gate.sh --main        without the slower checks (about 5 minutes)
 #   t/gate.sh --only A,B    these steps; "build" is always run first
 #   t/gate.sh --list        the names of the steps
