@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased (since `0da0455`, 2026-06-09 → 2026-06-10)
+## 0.9.0 (2027-01-01)
+
+The first release with a number; it holds everything below.
+
+- **`strada --version`** prints `strada 0.9.0 (COMMIT, DATE)`. Before 1.0, a
+  change that can alter or break an existing program raises the second number
+  (0.10.0); fixes and speed raise the third (0.9.1).
+- **`strada = "0.9"`** in a package's `pacco.toml` says which Strada it needs;
+  `pacco` takes the newest version of a package that fits the Strada here.
+  A `pacco` older than this release cannot read a registry with such entries.
+- **`bless`** of a standard handle or of a missing element gives the value back
+  unchanged; compiled programs crashed.
+- **`strada-interp`**: reading a weak reference beside busy threads no longer
+  says that a freed object is still there.
 
 ### December 2026: Perl's evaluation rules, exact integers, safer system calls
 

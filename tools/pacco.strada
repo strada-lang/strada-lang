@@ -43,6 +43,7 @@ my str $g_cache = "";
 my int $g_quiet = 0;
 my int $g_yes = 0;
 my int $g_refreshed = 0;
+my str $g_strada = "";        # the version of Strada here; "?" when it does not say
 my str $g_site = "";          # --user / --system: the directory worked in
 my hash %g_fetched = ();      # repositories already brought up to date by this run
 
@@ -413,6 +414,28 @@ func checksum(scalar $content) str {
     return "sha256:" . Digest::SHA::sha256_hex($all);
 }
 
+# ---------------------------------------------------------------- the Strada a package needs
+
+# Asked for only when a package says what it needs
+func strada_here() str {
+    if ($g_strada eq "") {
+        my scalar $r = run([find_strada(), "--version"], "", 1);
+        $g_strada = ($r->[0] == 0 && $r->[1] =~ /\Astrada (\d+\.\d+\.\d+)(?!\S)/) ? "" . $1 : "?";
+    }
+    return $g_strada;
+}
+
+func runs_here(scalar $p) int {
+    my str $req = $p->{"strada"} // "";
+    if ($req eq "" || $req eq "*") { return 1; }
+    return (strada_here() ne "?" && ver_ok(strada_here(), $req) == 1) ? 1 : 0;
+}
+
+func needs_strada(scalar $p) str {
+    return "needs Strada " . $p->{"strada"} . "; this is " .
+        (strada_here() eq "?" ? "an older one, without a version number" : strada_here());
+}
+
 # ---------------------------------------------------------------- the package description
 
 func str_field(scalar $t, str $key, str $what, int $need) str {
@@ -456,6 +479,12 @@ func only_keys(scalar $t, str $what, str ...@known) void {
     }
 }
 
+func strada_field(scalar $t, str $what) str {
+    my str $v = str_field($t, "strada", $what, 0);
+    if ($v ne "") { ver_range($v, $what . ": strada"); }
+    return $v;
+}
+
 # { name => { "req" => "1.2" } or { "repo" => URL, "rev" => .. } }
 func parse_deps(scalar $t, str $what) scalar {
     my hash %deps = ();
@@ -493,13 +522,14 @@ func parse_manifest(str $text, str $what, int $strict) scalar {
         my scalar $p = $d->{"package"};
         my str $w = $what . ": package";
         if (ref($p) ne "HASH") { fail($w . " must be a table"); }
-        only_keys($p, $w, "name", "version", "description", "license", "keywords", "owners");
+        only_keys($p, $w, "name", "version", "description", "license", "keywords", "owners", "strada");
         $m{"name"} = str_field($p, "name", $w, 1);
         $m{"version"} = str_field($p, "version", $w, 1);
         $m{"description"} = str_field($p, "description", $w, $strict);
         $m{"license"} = str_field($p, "license", $w, $strict);
         $m{"keywords"} = list_field($p, "keywords", $w);
         $m{"owners"} = list_field($p, "owners", $w);
+        $m{"strada"} = strada_field($p, $w);
         if (good_name($m{"name"}) == 0) {
             fail($w . ": '" . $m{"name"} . "' is not a package name (small letters, digits, single dashes; 2 to 40 characters)");
         }
@@ -584,12 +614,13 @@ func registry_dir(int $now = 0) str {
 func parse_entry(str $text, str $what) scalar {
     my scalar $d = parse_toml($text, $what);
     only_keys($d, $what, "name", "version", "description", "license", "keywords", "owners", "repo",
-              "commit", "checksum", "modules", "c_code", "yanked", "dependencies");
+              "commit", "checksum", "modules", "c_code", "strada", "yanked", "dependencies");
     my hash %e = ("listed" => 1);
     foreach my str $k ("name", "version", "description", "license", "repo", "commit", "checksum") {
         $e{$k} = str_field($d, $k, $what, 1);
     }
     $e{"yanked"} = str_field($d, "yanked", $what, 0);
+    $e{"strada"} = strada_field($d, $what);
     foreach my str $l ("keywords", "owners", "modules") {
         $e{$l} = list_field($d, $l, $what);
     }
@@ -610,7 +641,8 @@ func entry_text(scalar $e) str {
         "\nkeywords = " . tlist($e->{"keywords"}) . "\nowners = " . tlist($e->{"owners"}) .
         "\nrepo = " . ts($e->{"repo"}) . "\ncommit = " . ts($e->{"commit"}) .
         "\nchecksum = " . ts($e->{"checksum"}) . "\nmodules = " . tlist($e->{"modules"}) .
-        "\nc_code = " . ($e->{"c_code"} == 1 ? "true" : "false") . "\n";
+        "\nc_code = " . ($e->{"c_code"} == 1 ? "true" : "false") . "\n" .
+        ($e->{"strada"} ne "" ? "strada = " . ts($e->{"strada"}) . "\n" : "");
     return $t . deps_text($e->{"deps"}, "\n[dependencies]\n");
 }
 
@@ -653,12 +685,16 @@ func reg_names() array {
     return @out;
 }
 
-# The newest version of a package that was not withdrawn, or undef
-func reg_newest(str $name) scalar {
-    foreach my scalar $e (reg_versions($name)) {
-        if ($e->{"yanked"} eq "") { return $e; }
+# The newest version of a package that was not withdrawn, or undef.
+# $here: one for this Strada, if there is any
+func reg_newest(str $name, int $here = 0) scalar {
+    my array @all = grep { $_->{"yanked"} eq "" } reg_versions($name);
+    if ($here == 1) {
+        foreach my scalar $e (@all) {
+            if (runs_here($e) == 1) { return $e; }
+        }
     }
-    return undef;
+    return $all[0];
 }
 
 # ---------------------------------------------------------------- choosing versions
@@ -697,10 +733,12 @@ func source_package(str $name, scalar $spec) scalar {
     my scalar $pc = package_content($dir, $commit);
     my scalar $deps = {};
     my str $own = "";
+    my str $needs = "";
     if (exists($pc->{"files"}->{"pacco.toml"})) {
         my scalar $m = parse_manifest("" . $pc->{"files"}->{"pacco.toml"}, short_repo($url) . ": pacco.toml", 0);
         $deps = $m->{"deps"};
         $own = $m->{"name"};
+        $needs = $m->{"strada"} // "";
         if ($m->{"version"} ne "") { $version = $m->{"version"}; }
     }
     if ($own ne "" && $name ne "" && $own ne $name) {
@@ -709,7 +747,7 @@ func source_package(str $name, scalar $spec) scalar {
     if (good_version($version) == 0) { $version = "0.0.0"; }
     my scalar $s = scan_modules($pc->{"files"});
     return { "name" => ($own ne "" ? $own : $name), "version" => $version, "repo" => $url, "rev" => $rev, "commit" => $commit,
-             "checksum" => $pc->{"checksum"}, "listed" => 0, "deps" => $deps, "yanked" => "", "c_code" => $s->{"c"} };
+             "checksum" => $pc->{"checksum"}, "listed" => 0, "deps" => $deps, "yanked" => "", "c_code" => $s->{"c"}, "strada" => $needs };
 }
 
 func dep_words(scalar $spec) str {
@@ -746,8 +784,9 @@ func solve(scalar $pend, int $i, scalar $chosen, scalar $st) int {
         return 0;
     }
     my array @cand = ();
+    my str $other = "";          # a version that fits, but for another Strada
     my scalar $old = $st->{"locked"}->{$n};
-    if (defined($old) && fits($old, $spec) == 1) { push(@cand, $old); }
+    if (defined($old) && fits($old, $spec) == 1 && runs_here($old) == 1) { push(@cand, $old); }
     my int $asked = 0;
     my int $k = 0;
     while (1) {
@@ -755,12 +794,15 @@ func solve(scalar $pend, int $i, scalar $chosen, scalar $st) int {
             if ($asked == 1) { last; }
             $asked = 1;
             if (exists($spec->{"repo"})) {
-                push(@cand, source_package($n, $spec));
+                my scalar $sp = source_package($n, $spec);
+                if (runs_here($sp) == 1) { push(@cand, $sp); } else { $other = needs_strada($sp); }
             } else {
                 my int $any = 0;
                 foreach my scalar $e (reg_versions($n)) {
                     $any = 1;
-                    if ($e->{"yanked"} eq "" && fits($e, $spec) == 1) { push(@cand, $e); }
+                    if ($e->{"yanked"} ne "" || fits($e, $spec) == 0) { next; }
+                    if (runs_here($e) == 1) { push(@cand, $e); }
+                    elsif ($other eq "") { $other = needs_strada($e); }
                 }
                 if ($any == 0) { fail($who . " needs " . $n . ", which is not in the registry"); }
             }
@@ -778,12 +820,13 @@ func solve(scalar $pend, int $i, scalar $chosen, scalar $st) int {
     }
     if (scalar(@cand) == 0 && $i >= $st->{"deep"}) {
         $st->{"deep"} = $i;
-        $st->{"why"} = $who . " needs " . $n . " " . dep_words($spec) . ", and there is no such version";
+        $st->{"why"} = $who . " needs " . $n . " " . dep_words($spec) . ($other eq "" ? ", and there is no such version" : ", which " . $other);
     }
     return 0;
 }
 
 func resolve(scalar $m, scalar $locked) scalar {
+    if (runs_here($m) == 0) { fail("pacco.toml: " . $m->{"name"} . " " . needs_strada($m)); }
     my array @pend = ();
     foreach my str $n (sort(keys(%{$m->{"deps"}}))) { push(@pend, [$n, $m->{"deps"}->{$n}, "pacco.toml"]); }
     foreach my str $d (sort(keys(%{$m->{"dev"}}))) { push(@pend, [$d, $m->{"dev"}->{$d}, "pacco.toml"]); }
@@ -802,7 +845,8 @@ func lock_text(scalar $chosen) str {
         $t .= "\n[[package]]\nname = " . ts($n) . "\nversion = " . ts($p->{"version"}) . "\nrepo = " . ts($p->{"repo"}) .
             (($p->{"rev"} // "") ne "" ? "\nrev = " . ts($p->{"rev"}) : "") .
             "\ncommit = " . ts($p->{"commit"}) . "\nchecksum = " . ts($p->{"checksum"}) .
-            "\nlisted = " . ($p->{"listed"} == 1 ? "true" : "false") . "\n";
+            "\nlisted = " . ($p->{"listed"} == 1 ? "true" : "false") . "\n" .
+            (($p->{"strada"} // "") ne "" ? "strada = " . ts($p->{"strada"}) . "\n" : "");
         my array @d = ();
         foreach my str $k (sort(keys(%{$p->{"deps"}}))) { push(@d, $k . " = " . dep_value($p->{"deps"}->{$k})); }
         if (scalar(@d) > 0) { $t .= "dependencies = { " . join(", ", @d) . " }\n"; }
@@ -821,7 +865,7 @@ func read_lock() scalar {
         my str $w = "pacco.lock: " . $n;
         my hash %e = ("name" => $n, "version" => str_field($p, "version", $w, 1), "repo" => repo_url(str_field($p, "repo", $w, 1)),
             "rev" => str_field($p, "rev", $w, 0), "commit" => str_field($p, "commit", $w, 1), "checksum" => str_field($p, "checksum", $w, 1),
-            "listed" => bool_field($p, "listed", $w), "deps" => parse_deps($p->{"dependencies"}, $w), "yanked" => "");
+            "listed" => bool_field($p, "listed", $w), "deps" => parse_deps($p->{"dependencies"}, $w), "yanked" => "", "strada" => strada_field($p, $w));
         if (good_name($n) == 0 || good_version($e{"version"}) == 0 || $e{"commit"} !~ /\A[0-9a-f]{40,64}\z/) {
             fail("pacco.lock is damaged at " . $n);
         }
@@ -1006,6 +1050,7 @@ func cmd_info(str $name) int {
     say("  Modules:   " . join(", ", @{$e->{"modules"}}));
     say("  C code:    " . ($e->{"c_code"} == 1 ? "yes" : "no"));
     my array @d = map { $_ . " " . dep_words($e->{"deps"}->{$_}) } sort(keys(%{$e->{"deps"}}));
+    if ($e->{"strada"} ne "") { say("  Strada:    " . $e->{"strada"} . (runs_here($e) == 1 ? "" : " (this is " . (strada_here() eq "?" ? "an older one" : strada_here()) . ")")); }
     say("  Needs:     " . (scalar(@d) > 0 ? join(", ", @d) : "nothing"));
     say("  Versions:  " . join(", ", map { $_->{"version"} . ($_->{"yanked"} ne "" ? " (withdrawn: " . $_->{"yanked"} . ")" : "") } @v));
     return 0;
@@ -1037,7 +1082,7 @@ func cmd_add(scalar $args, int $force) int {
             if (good_name($a) == 0) { fail("'" . $a . "' is neither a package name nor a repository"); }
             if ($want eq "") {
                 registry_dir(1);
-                my scalar $e = reg_newest($a);
+                my scalar $e = reg_newest($a, 1);
                 if (!defined($e)) { fail("no package '" . $a . "' in the registry (from GitHub: pacco add github.com/OWNER/REPO)"); }
                 $want = $e->{"version"};
                 $want =~ s/\.\d+\z//;
@@ -1198,7 +1243,7 @@ func cmd_init(str $name) int {
     }
     if (good_name($name) == 0) { fail("'" . $name . "' is not a package name (small letters, digits, single dashes); give one: pacco init NAME"); }
     write_file("pacco.toml", "[package]\nname = " . ts($name) . "\nversion = \"0.1.0\"\ndescription = \"\"      # one line: what it is for\n" .
-        "license = \"\"          # such as MIT or GPL-2.0\nkeywords = []\n# owners = [\"your-github-login\"]   # who may publish; default: the repository's owner\n\n[dependencies]\n");
+        "license = \"\"          # such as MIT or GPL-2.0\nkeywords = []\n# owners = [\"your-github-login\"]   # who may publish; default: the repository's owner\n# strada = \"0.9\"                  # the Strada it needs: 0.9.x\n\n[dependencies]\n");
     note("Wrote pacco.toml. Fill in the description and license; modules go in lib/.");
     return 0;
 }
@@ -1242,6 +1287,7 @@ func try_package(scalar $content, int $tests) void {
 
 func check_here(int $tests) scalar {
     my scalar $m = parse_manifest(read_file("pacco.toml"), "pacco.toml", 1);
+    if (runs_here($m) == 0) { fail("pacco.toml: " . $m->{"name"} . " " . needs_strada($m)); }
     my scalar $c = work_content();
     my array @bad = ();
     foreach my str $p (sort(keys(%{$c}))) {
@@ -1280,7 +1326,7 @@ func make_entry(str $repo, str $version) scalar {
     }
     my hash %e = ("name" => $m->{"name"}, "version" => $version, "description" => $m->{"description"}, "license" => $m->{"license"},
         "keywords" => $m->{"keywords"}, "owners" => $owners, "repo" => $repo, "commit" => $commit, "checksum" => $pc->{"checksum"},
-        "modules" => $s->{"modules"}, "c_code" => $s->{"c"}, "deps" => $m->{"deps"}, "files" => $files, "yanked" => "", "listed" => 1);
+        "modules" => $s->{"modules"}, "c_code" => $s->{"c"}, "strada" => $m->{"strada"}, "deps" => $m->{"deps"}, "files" => $files, "yanked" => "", "listed" => 1);
     return \%e;
 }
 

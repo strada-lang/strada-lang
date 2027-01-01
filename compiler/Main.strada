@@ -585,7 +585,7 @@ func compile(str $source, str $filename, int $debug_info, int $show_timing, int 
 }
 
 func print_usage() void {
-    say("Strada Compiler v1.0 (Self-Hosting)");
+    say("Strada Compiler (Self-Hosting)");
     say("Usage: stradac [options] <input.strada> <output.c>");
     say("");
     say("Options:");

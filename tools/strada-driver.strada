@@ -648,6 +648,7 @@ func parse_args(array @av) void {
         }
         elsif ($a eq "-v" || $a eq "--verbose") { $VERBOSE = 1; $i = $i + 1; }
         elsif ($a eq "-h" || $a eq "--help") { usage(); }
+        elsif ($a eq "--version") { show_version(); }
         elsif ($a eq "--repl") { $REPL_MODE = 1; $i = $i + 1; }
         elsif ($a eq "--script") { $SCRIPT_FILE = need_arg($i, $n, $a, @av); $i = $i + 2; }
         elsif (sw($a, "--compiler=") || $a eq "--chunked") { @JIT_PASSTHROUGH = (@JIT_PASSTHROUGH, $a); $i = $i + 1; }
@@ -669,6 +670,19 @@ func parse_args(array @av) void {
         @POSITIONAL = (@POSITIONAL, $MODULE_TARGET);
         $MODULE_TARGET = "";
     }
+}
+
+# VERSION holds the number in a source tree, where commit and date are asked
+# for anew each time; `make install` writes the whole line.
+func show_version() void {
+    my str $home = "" . (core::getenv("STRADA_HOME") // "");
+    my str $sh = $home . "/tools/version-line.sh";
+    my str $v = "";
+    if (-f $sh) { $v = trim("" . core::qx("sh " . sq($sh) . " 2>/dev/null")); }
+    if ($v eq "" && -f $home . "/VERSION") { $v = trim("" . core::slurp($home . "/VERSION")); }
+    if ($v eq "") { error("cannot find " . $home . "/VERSION"); }
+    say("strada " . $v);
+    core::exit(0);
 }
 
 func usage() void {
@@ -755,6 +769,7 @@ func usage() void {
     say("  --script FILE       Run FILE through the JIT (no compile to disk)");
     say("  --doc [TOPIC]       Open documentation");
     say("  -h, --help          This help");
+    say("      --version       The version of Strada");
     core::exit(0);
 }
 

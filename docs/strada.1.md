@@ -221,6 +221,9 @@ These settings are fixed when the program is built. A built program reads none o
 - **-h**, **--help**
   Display help message and exit.
 
+- **--version**
+  Print the version, such as `strada 0.9.0 (14f7d22, 2027-01-01)`: the number, and the commit it was installed from with that commit's date. Please give the whole line in a bug report. Before 1.0, a change that can alter or break an existing program raises the second number; the third is for fixes and speed.
+
 - **--repl**
   Start the interactive REPL (Read-Eval-Print Loop), routed through **strada-jit**. The JIT compiles each balanced chunk to a `.so` and dlopens it, so the REPL supports the full Strada language (closures, try/catch, OOP, etc.). Compiler backend is auto-detected: **tcc** when installed (snappier per-line latency), **gcc** otherwise. Override with `--compiler=tcc` or `--compiler=gcc`.
 

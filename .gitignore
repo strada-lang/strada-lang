@@ -79,6 +79,7 @@ tools/strada-repl.c
 !/LICENSE
 !/Makefile
 !/README.md
+!/VERSION
 !/claude/
 !/configure
 !/strada

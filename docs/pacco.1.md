@@ -124,6 +124,7 @@ description = "Locks and queues on Redis"
 license = "MIT"
 keywords = ["redis", "queue"]
 owners = ["ann", "bob"]
+strada = "0.9"
 
 [dependencies]
 other-package = "1.2"
@@ -138,6 +139,11 @@ A project that only uses packages needs no `[package]`. `"1.2"` allows 1.2.0
 and later versions below 2.0.0; `"=1.2.3"` only that one; `"*"` any. `owners`
 are the GitHub logins that may publish; the default is the repository's owner.
 A project has one version of each package.
+
+`strada` is the Strada the package needs, written like the version of a
+dependency: `"0.9"` is 0.9.0 and later versions below 0.10.0 (`strada --version`
+shows yours). **pacco** then takes the newest version of a package that fits the
+Strada here. Without the line, any Strada will do.
 
 Keep `pacco.toml` and `pacco.lock` with the sources. `pacco_modules` can be
 made again from them.

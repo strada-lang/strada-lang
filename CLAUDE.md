@@ -62,6 +62,17 @@ with seeds nobody used (operand order, contexts, list building),
 `interpreter/test/dz_check/` (object destruction in the VM),
 `t/thread_server_test/` (threads, the VM's collector).
 
+### Version and releases (2027-01-01, the user's decision: 0.9.0)
+
+`VERSION` holds the number, nothing else does. `strada --version` prints
+`strada 0.9.0 (14f7d22, 2027-01-01)`: in a source tree `tools/version-line.sh`
+asks Git each time, `make install` writes the line to `$(INSTALL_LIB)/VERSION`.
+It is not compiled into anything, so a new number does not make a project's
+objects stale. Before 1.0 a change that can alter or break an existing program
+raises the second number, fixes and speed the third. A release: `VERSION` and a
+`CHANGELOG.md` section in one commit, the full gate, push, then an annotated tag
+`vN.N.N` on that commit. Test: `t/t_version.sh`.
+
 ## Build Commands
 
 ```bash
@@ -1177,7 +1188,10 @@ in a directory and `file://` repositories). A package is a repository with a
 - The registry's workflows (check, merge, index) and `merge.py`, which decides
   what is merged without a person, live in that repository. The website's
   `packages.html` reads `index.json` from its branch `index`.
-- Strada has no version number, so a package cannot state the Strada it needs.
+- **`strada = "0.9"`** in `[package]` (2027-01-01): the Strada a package needs, with
+  a dependency's rules (`runs_here`; `strada_here` asks `strada --version`, only
+  when some package says it). The registry entry and the lock have the line only
+  when the package does, so older entries read and compare as before.
 
 ## Perla (Perl 5 Compiler, experimental)
 

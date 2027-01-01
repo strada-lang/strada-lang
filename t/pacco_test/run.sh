@@ -261,6 +261,41 @@ if [ "$(id -u)" != 0 ]; then
     chmod u+w "$W/pre/lib/strada/site"
 fi
 
+# ---- the Strada a package needs. A tool without strada beside it asks the
+# one on the PATH: a stand-in that says what the test wants.
+mkdir -p "$W/alone" "$W/fake" "$W/ver"; cp "$PACCO" "$W/alone/pacco"
+printf '#!/bin/sh\n[ "$1" = --version ] || exit 1\n[ -n "$SAYS" ] || { echo "error: Unknown option: --version"; exit 1; }\necho "strada $SAYS"\n' > "$W/fake/strada"
+chmod +x "$W/fake/strada"
+VP() { local v="$1"; shift; SAYS="$v" PATH="$W/fake:$PATH" "$W/alone/pacco" --registry "$REG" --cache "$W/cache3" "$@"; }
+HAVE="$("$STRADA" --version | sed -n 's/^strada \([0-9]*\.[0-9]*\)\..*/\1/p')"
+need() { # VERSION STRADA: release "picky" that needs that Strada
+    pkg picky "$1" PickyThing "func name() str { return \"picky $1\"; }"
+    sed -i "s/^license.*/&\nstrada = \"$2\"/" "$W/src/picky/pacco.toml"
+    (cd "$W/src/picky" && git add -A && git commit -qm strada && git push -q origin HEAD:main)
+}
+need 1.0.0 "$HAVE"
+want "publish with strada" 0 "" accept picky
+want "registry-check with strada" 0 "^OK picky 1.0.0" check_last
+is "the entry says it" "$(grep -c "^strada = \"$HAVE\"$" "$REG/packages/picky/1.0.0.toml")" 1
+is "an entry without it has no such line" "$(grep -c '^strada' "$REG/packages/base/1.0.0.toml")" 0
+need 1.1.0 77.1
+want "check for another Strada" 1 "picky needs Strada 77.1; this is $HAVE" bash -c "cd '$W/src/picky' && '$PACCO' --registry '$REG' --cache '$W/cache' check"
+sed -e 's/^version.*/version = "1.1.0"/' -e 's/^strada.*/strada = "77.1"/' "$REG/packages/picky/1.0.0.toml" > "$REG/packages/picky/1.1.0.toml"
+sed -i "s/^commit.*/commit = \"$(git -C "$W/src/picky" rev-parse HEAD)\"/" "$REG/packages/picky/1.1.0.toml"
+(cd "$REG" && git add -A && git commit -qm "picky 1.1.0")
+cd "$W/ver" || exit 1
+want "info names it" 0 "Strada: +77.1 .this is $HAVE" P info picky
+want "add takes the newest for this Strada" 0 "picky 1.0.0" VP "$HAVE.0 (abc1234, 2027-01-01)" add picky
+is "the lock says it" "$(grep '^strada' pacco.lock)" "strada = \"$HAVE\""
+want "the locked one, a later fix release" 0 "Up to date" VP "$HAVE.7" install
+want "the locked one does not fit a new Strada" 1 "needs picky 1.0, which needs Strada 77.1; this is 78.0.0" VP 78.0.0 install
+want "a Strada without a version" 1 "this is an older one, without a version number" VP "" install
+printf '[package]\nname = "my-app"\nversion = "1.0.0"\nstrada = "78"\n' > pacco.toml; rm pacco.lock
+want "the project itself" 1 "my-app needs Strada 78; this is 77.9.9" VP 77.9.9 install
+want "the project itself, fits" 0 "." VP 78.3.0 install --force
+printf '[package]\nname = "my-app"\nversion = "1.0.0"\nstrada = "new"\n' > pacco.toml
+want "not a version" 1 "strada: 'new' is not a version" VP 78.0.0 install
+
 # ---- the rest
 mkdir "$W/My New_Thing" && cd "$W/My New_Thing" || exit 1
 want "init" 0 "Wrote pacco.toml" P init

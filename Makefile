@@ -814,6 +814,9 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	@# when it differs from the installed one, and with the time of this
 	@# install, so objects the previous installed compiler built are stale
 	@if [ -f stradac.id ] && ! cmp -s stradac.id $(INSTALL_LIB)/stradac.id; then cp stradac.id $(INSTALL_LIB)/stradac.id; fi
+	@# the line `strada --version` shows
+	@sh tools/version-line.sh > $(INSTALL_LIB)/VERSION
+	@chmod 644 $(INSTALL_LIB)/VERSION
 	@# Install the compiled driver and the thin shim. The shim's
 	@# STRADA_HOME / STRADA_BIN defaults are patched to the install layout
 	@# (HOME = lib dir for runtime/lib/config, BIN = bin dir for binaries).
@@ -915,7 +918,7 @@ install: stradac $(RUNTIME_OBJ) $(VM_RT_OBJ) $(VM_COMP_RT_OBJ) libs tools
 	    echo "  Warning: strada-md2man not available, skipping man pages"; \
 	fi
 	@echo ""
-	@echo "✓ Strada installed to $(PREFIX)"
+	@echo "✓ Strada $$(cat $(INSTALL_LIB)/VERSION) installed to $(PREFIX)"
 	@echo "  Compiler: $(INSTALL_BIN)/stradac"
 	@echo "  Wrapper:  $(INSTALL_BIN)/strada"
 	@if [ -x interpreter/strada-interp ]; then \

@@ -4,6 +4,8 @@ A strongly-typed, self-hosting programming language with Perl-inspired syntax th
 
 ## This should be considered an experimental language.
 
+`strada --version` shows the version; [CHANGELOG.md](CHANGELOG.md) says what changed. Before 1.0, a new second number (0.9 to 0.10) can change what a program does.
+
 ## Quick Start
 
 ```bash
