@@ -626,6 +626,8 @@ core::signal($signame, "DEFAULT");
 
 Set signal handler. `$signame` is "INT", "TERM", "HUP", etc. The handler function receives the signal number.
 
+Returns what was there before, so that it can be put back: the handler, `"IGNORE"`, or undef for the default.
+
 ### core::sleep
 
 ```strada

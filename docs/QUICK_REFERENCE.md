@@ -1007,6 +1007,21 @@ array or hash assignment used as a value is the element count where one
 value is wanted and the elements in a list, as in Perl.
 `core::open($path, $mode)` (returns the handle) remains the Strada form.
 
+## Several CPU Cores (Parallel::Fork)
+
+Threads take turns under a lock; child processes compute at the same time.
+
+```strada
+use Parallel::Fork;
+my @out = Parallel::Fork::map(func ($x) { return work($x); }, \@items);  # input order
+my $job = Parallel::Fork::start(func () {
+    while (my $m = Parallel::Fork::recv()) { Parallel::Fork::send(work($m)); }
+    return "done";
+});
+$job->send($item);  my $r = $job->recv();  # messages while it runs
+say($job->result());                       # ends the worker's loop, waits
+```
+
 ## Event Loop and Green Tasks (Async::Loop)
 
 ```strada

@@ -3142,6 +3142,60 @@ thread::mutex_destroy($mutex);
   `keys()` or `values()` on the same hash.
 - Programs using threads must link with `-lpthread` (the `strada` driver adds it automatically)
 
+### Using Several CPU Cores
+
+Threads take turns, so they do not make a computation faster. `Parallel::Fork`
+does: it runs functions in child processes, one per core.
+
+```strada
+use Parallel::Fork;
+
+func count_primes(int $from, int $to) int {
+    my int $n = 0;
+    for (my int $i = $from; $i < $to; $i++) {
+        my int $prime = $i > 1;
+        for (my int $d = 2; $d * $d <= $i; $d++) {
+            if ($i % $d == 0) { $prime = 0; last; }
+        }
+        $n += $prime;
+    }
+    return $n;
+}
+
+func main() int {
+    # The same function for every item, on all cores; results in input order.
+    my @starts = map { $_ * 100000; } (0 .. 7);
+    my @found = Parallel::Fork::map(func ($s) { return count_primes($s, $s + 100000); }, \@starts);
+    say(join(" ", @found));
+
+    # A worker that stays and is sent its work.
+    my $job = Parallel::Fork::start(func () {
+        my int $done = 0;
+        while (my $m = Parallel::Fork::recv()) {          # undef: no more work
+            Parallel::Fork::send({ id => $m->{"id"}, primes => count_primes(0, $m->{"to"}) });
+            $done++;
+        }
+        return "${done} answers";
+    });
+    $job->send({ id => 1, to => 100 });
+    $job->send({ id => 2, to => 1000 });
+    for (1 .. 2) {
+        my $r = $job->recv();
+        say($r->{"id"} . ": " . $r->{"primes"});
+    }
+    say($job->result());                                  # ends the worker's loop
+    return 0;
+}
+```
+
+- **The child is a copy of the parent**: it sees every variable the parent had when it started, and its own changes stay in it. Results and messages are copies too.
+- **What can be sent**: numbers, strings, arrays, hashes and objects, nested; not functions, file handles or database connections (open those inside the job). `undef` can be returned but not sent as a message.
+- **Messages**: only jobs made by `start` have them. `recv()` waits, and gives `undef` once the other side has ended; `recv($ms)` waits at most that many milliseconds, which is how one parent serves several workers.
+- **Errors**: an exception in the job is thrown by `result()`, `run` or `map` in the parent, with its class. If the child was killed, `result()` says so.
+- **When it pays off**: each item must take longer than starting a process and copying its data. Start jobs before the program starts threads.
+
+`stradadoc Parallel::Fork` shows the whole reference.
+
 ---
 
 ## Async/Await
