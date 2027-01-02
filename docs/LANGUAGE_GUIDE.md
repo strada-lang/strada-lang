@@ -3195,6 +3195,7 @@ func main() int {
 - **Messages**: only jobs made by `start` have them. `recv()` waits, and gives `undef` once the other side has ended; `recv($ms)` waits at most that many milliseconds, which is how one parent serves several workers.
 - **Errors**: an exception in the job is thrown by `result()`, `run` or `map` in the parent, with its class. If the child was killed, `result()` says so.
 - **When it pays off**: each item must take longer than starting a process and copying its data. Start jobs before the program starts threads.
+- **Many small items**: give `map` blocks of records (a start and an end, as above), not single records. Each item costs a call and a packed result.
 
 `stradadoc Parallel::Fork` shows the whole reference.
 
