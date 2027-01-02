@@ -1,0 +1,19 @@
+# EXPECT: 0.00e+00|1.25e+00|1.00e+01|-2.50e-07|1.00e+22|9.999e+99|1e+15|0.0001|1e-05|0.12|0.38|2.67|1.00|-0.00|2|4|1e+23|123456789.12|4503599627370496.00|   -1.50e+02|-001.50e+02|9007199254740992.00|[hello][QQQ][Ma][Man][][a]
+# Numbers at a rounding border (ties, one step beside them, next to a power of
+# ten) and base64 text with line ends, missing padding and text after the "=".
+# The expected text is Perl 5.38's.
+func main() int {
+    my @o = ();
+    push(@o, sprintf("%.2e", 0), sprintf("%.2e", 1.25), sprintf("%.2e", 9.999), sprintf("%.2e", -0.00000025));
+    push(@o, sprintf("%.2e", 1e22), sprintf("%.3e", 9.9994e99), sprintf("%g", 1e15), sprintf("%g", 0.0001));
+    push(@o, sprintf("%g", 0.00001), sprintf("%.2f", 0.125), sprintf("%.2f", 0.375), sprintf("%.2f", 2.675));
+    push(@o, sprintf("%.2f", 0.999), sprintf("%.2f", -0.001), sprintf("%.0f", 2.5), sprintf("%.0f", 3.5));
+    push(@o, sprintf("%g", 1e23), sprintf("%.2f", 123456789.125000001), sprintf("%.2f", 4503599627370496.5));
+    push(@o, sprintf("%12.2e", -150), sprintf("%011.2e", -150), sprintf("%.2f", 9007199254740993));
+    my $b = "";
+    foreach my $t ("aGVs\nbG8=", "U V F R", "TWE", "TWFu", "====", "YQ==TWFu") {
+        $b .= "[" . core::base64_decode($t) . "]";
+    }
+    say(join("|", @o) . "|" . $b);
+    return 0;
+}

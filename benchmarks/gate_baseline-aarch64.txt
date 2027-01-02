@@ -4,7 +4,7 @@
 # c: = compiled at -O2, full benchmark.  v: = VM, scaled copy.  A VM line
 # ending in FAIL is a benchmark the VM cannot run under valgrind: not gated.
 c:bench_array_hash 1155991102
-c:bench_binary 1590475011
+c:bench_binary 1380197890
 c:bench_binary_trees 2517763792
 c:bench_closures 786092779
 c:bench_compute 8808268791
@@ -20,12 +20,12 @@ c:bench_pipeline 2833619069
 c:bench_regex 6156656467
 c:bench_round5 9964170035
 c:bench_sort 4911214618
-c:bench_sprintf 9213027840
+c:bench_sprintf 6207677362
 c:bench_startup 164402
 c:bench_strings 945018006
 c:bench_utf8 2977271830
 v:bench_array_hash 182109484
-v:bench_binary 391845337
+v:bench_binary 372255401
 v:bench_binary_trees 3611063489
 v:bench_closures 279352758
 v:bench_compute 9245414955
@@ -41,7 +41,7 @@ v:bench_pipeline 1998736010
 v:bench_regex 692256909
 v:bench_round5 9857292317
 v:bench_sort 878063788
-v:bench_sprintf 2063332309
+v:bench_sprintf 1327529693
 v:bench_startup 2303387
 v:bench_strings 198767549
 v:bench_utf8 477646641

@@ -8,6 +8,11 @@
 - **`strada-interp`**: a hash handed to a builtin function or got from one keeps
   its keys' kind (characters or bytes); a key with non-ASCII characters arrived
   as bytes.
+- **`sprintf` of `%e`, `%g` and `%f` on 64-bit ARM** no longer computes with
+  128-bit numbers in software: `%.2e` takes 141 ns where it took 2,104, `%g` 168
+  (333), `%.2f` 117 (190). The text is the same.
+- **`core::base64_decode`** reads its input once: about a fifth of the
+  instructions.
 
 ## 0.9.1 (2027-01-01)
 

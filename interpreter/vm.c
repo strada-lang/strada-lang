@@ -107,14 +107,12 @@ int vm_generic_builtin_find_min(const char *name, int argc) {
 #include <fnmatch.h>
 #include <glob.h>
 
-#ifdef HAVE_PCRE2
+#ifndef HAVE_PCRE2
+#error "the interpreter needs PCRE2: build it with make, which passes -DHAVE_PCRE2"
+#endif
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
-#endif
 
-#ifndef HAVE_PCRE2
-#include <regex.h>
-#endif
 
 /* ===== Mark-sweep GC & value helpers ===== */
 
@@ -4596,14 +4594,9 @@ typedef struct {
     size_t pat_len;
     uint32_t hash;
     uint32_t opts;
-#ifdef HAVE_PCRE2
     pcre2_code *compiled;
     pcre2_match_data *match_data;
     uint32_t uses;
-#else
-    regex_t compiled;
-    int valid;
-#endif
 } RegexCacheEntry;
 
 static void vm_regex_cache_free(VM *vm) {
@@ -4612,12 +4605,8 @@ static void vm_regex_cache_free(VM *vm) {
     for (int i = 0; i < REGEX_CACHE_SIZE; i++) {
         RegexCacheEntry *e = &cache[i];
         if (e->pattern) { free(e->pattern); e->pattern = NULL; }
-#ifdef HAVE_PCRE2
         if (e->compiled) { pcre2_code_free(e->compiled); e->compiled = NULL; }
         if (e->match_data) { pcre2_match_data_free(e->match_data); e->match_data = NULL; }
-#else
-        if (e->valid) { regfree(&e->compiled); e->valid = 0; }
-#endif
     }
     free(cache);
     vm->regex_cache = NULL;
@@ -4638,7 +4627,6 @@ static void __attribute__((destructor)) vm_static_cleanup(void) {
 
 static void vm_rx_materialize(VM *vm);
 
-#ifdef HAVE_PCRE2
 static uint32_t vm_hash_bytes_opts(const char *s, size_t len, uint32_t opts) {
     uint32_t h = 2166136261u ^ opts;
     for (size_t i = 0; i < len; i++) {
@@ -4716,7 +4704,6 @@ static inline pcre2_code *regex_cache_get(VM *vm, const char *pattern, size_t pa
     *md_out = e->match_data;
     return re;
 }
-#endif
 
 static inline const char *vm_bytes_view(VMValue v, char *buf, size_t bufsz, size_t *out_len) {
     if (VM_IS_PTR(v)) {
@@ -4975,7 +4962,6 @@ static int vm_rx_last_set(VM *vm) {
     return last;
 }
 
-#ifdef HAVE_PCRE2
 /* Record a successful pcre2_match lazily: one copy of the matched span of
  * the subject (reused buffer) plus the group offsets. */
 static void vm_rx_record(VM *vm, pcre2_code *re, const char *str, int is_utf8, PCRE2_SIZE *ov, int rc, int need_free) {
@@ -5021,7 +5007,6 @@ static void vm_rx_record(VM *vm, pcre2_code *re, const char *str, int is_utf8, P
     vm->rx_lazy = 1;
     if (need_free) vm_rx_materialize(vm);   /* re is freed by the caller */
 }
-#endif
 
 /* Turn lazy captures into regex_captures[] / regex_capture_names[] */
 static void vm_rx_materialize(VM *vm) {
@@ -5033,7 +5018,6 @@ static void vm_rx_materialize(VM *vm) {
             vm_store_regex_capture(vm, i, vm->rx_subj + vm->rx_ov[2*i], vm->rx_ov[2*i+1] - vm->rx_ov[2*i], vm->rx_subj_utf8);
     }
     if (ng > vm->regex_ngroups) vm->regex_ngroups = ng;
-#ifdef HAVE_PCRE2
     pcre2_code *re = (pcre2_code *)vm->rx_name_re;
     vm->rx_name_re = NULL;
     if (re) {
@@ -5052,7 +5036,6 @@ static void vm_rx_materialize(VM *vm) {
             }
         }
     }
-#endif
 }
 
 /* A match that ran into PCRE2's step limit is an error, not "no match":
@@ -5072,7 +5055,6 @@ static __attribute__((noinline, cold)) void vm_rx_gave_up(VM *vm, const char *pa
 } while (0)
 
 static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_utf8, const char *pattern, size_t pat_len) {
-#ifdef HAVE_PCRE2
     pcre2_match_data *md;
     int need_free = 0;
     uint32_t opts = is_utf8 ? (PCRE2_UTF | PCRE2_UCP) : 0;
@@ -5089,25 +5071,6 @@ static int vm_regex_match_len_u8(VM *vm, const char *str, size_t slen, int is_ut
         pcre2_code_free(re);
     }
     return rc > 0;
-#else
-    (void)slen;
-    (void)pat_len;
-    regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return 0;
-    regmatch_t matches[10];
-    int rc = regexec(&re, str, 10, matches, 0);
-    if (rc == 0) {
-        vm_clear_regex_captures(vm);
-        for (int i = 0; i < 10; i++) {
-            if (matches[i].rm_so >= 0) {
-                size_t len = matches[i].rm_eo - matches[i].rm_so;
-                vm_store_regex_capture(vm, i, str + matches[i].rm_so, len, is_utf8);
-            }
-        }
-    }
-    regfree(&re);
-    return rc == 0;
-#endif
 }
 
 static void vm_sync_runtime_captures(VM *vm) {
@@ -5169,7 +5132,6 @@ static void vm_sync_runtime_captures(VM *vm) {
 static int vm_regex_find_u8(VM *vm, const char *str, size_t slen, int is_utf8, const char *pattern,
                             size_t pat_len, size_t start, size_t *mstart, size_t *mend) {
     if (start > slen) return 0;
-#ifdef HAVE_PCRE2
     pcre2_match_data *md;
     int need_free = 0;
     uint32_t opts = is_utf8 ? (PCRE2_UTF | PCRE2_UCP) : 0;
@@ -5194,26 +5156,6 @@ static int vm_regex_find_u8(VM *vm, const char *str, size_t slen, int is_utf8, c
         pcre2_code_free(re);
     }
     return 0;
-#else
-    (void)pat_len;
-    regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return 0;
-    regmatch_t matches[10];
-    int rc = regexec(&re, str + start, 10, matches, start > 0 ? REG_NOTBOL : 0);
-    if (rc == 0) {
-        vm_clear_regex_captures(vm);
-        for (int i = 0; i < 10; i++) {
-            if (matches[i].rm_so >= 0)
-                vm_store_regex_capture(vm, i, str + start + matches[i].rm_so,
-                                       matches[i].rm_eo - matches[i].rm_so, is_utf8);
-        }
-        *mstart = start + matches[0].rm_so; *mend = start + matches[0].rm_eo;
-        regfree(&re);
-        return 1;
-    }
-    regfree(&re);
-    return 0;
-#endif
 }
 
 /* s/// done in the VM when the replacement is plain text (no '$' or '\'):
@@ -5265,9 +5207,6 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
     *out_len = 0;
     for (size_t i = 0; i < rlen; i++) if (repl[i] == '$' || repl[i] == '\\') return -1;
     uint32_t opts = 0;
-#ifndef HAVE_PCRE2
-    if (flags && *flags) return -1;   /* the runtime's POSIX path handles flags */
-#else
     for (const char *f = flags; f && *f; f++) {
         if (*f == 'i') opts |= PCRE2_CASELESS;
         else if (*f == 'm') opts |= PCRE2_MULTILINE;
@@ -5275,7 +5214,6 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
         else if (*f == 'x') opts |= (opts & PCRE2_EXTENDED) ? PCRE2_EXTENDED_MORE : PCRE2_EXTENDED;
         else return -1;
     }
-#endif
     VMSubstBuf out = {0};
     int count = 0;
     if (plen > 0 && opts == 0 && !vm_rx_has_meta(pat, plen)) {
@@ -5297,7 +5235,6 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
         *out_len = out.len;
         return count;
     }
-#ifdef HAVE_PCRE2
     if (s_u8) opts |= PCRE2_UTF | PCRE2_UCP;
     pcre2_match_data *md;
     int need_free = 0;
@@ -5343,10 +5280,6 @@ static int vm_subst_native(VM *vm, const char *s, size_t slen, int s_u8, const c
     *res_out = out.buf;
     *out_len = out.len;
     return count;
-#else
-    free(out.buf);
-    return -1;
-#endif
 }
 
 /* ===== sprintf helper ===== */
@@ -12154,7 +12087,6 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
         }
         case BUILTIN_NAMED_CAPTURES: {
             VMHash *nh = vm_hash_new(8);
-#ifdef HAVE_PCRE2
             if (vm->rx_lazy) {
                 /* read the name table of the matched pattern directly */
                 const char *gname[VM_RX_MAX];
@@ -12180,7 +12112,6 @@ StradaValue *sa[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
                 SP_PUSH(VM_MAKE_PTR(nh));
                 break;
             }
-#endif
             for (int i = 0; i < VM_RX_MAX; i++) {
                 if (vm->regex_capture_names[i] && vm->regex_captures[i])
                     vm_hash_set(nh, vm->regex_capture_names[i],

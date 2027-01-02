@@ -5180,44 +5180,8 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
 
-        if ($name eq "math::log") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_log", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::log10") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_log10", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::exp") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_exp", $args, 1);
-            return 1;
-        }
-
         if ($name eq "math::pow") {
             return gen_builtin_g4_math_pow($cg, $expr);
-        }
-
-        if ($name eq "math::floor") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_floor", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::ceil") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_ceil", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::round") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_round", $args, 1);
-            return 1;
         }
 
         if ($name eq "math::fabs") {
@@ -5229,24 +5193,6 @@ func gen_builtin_g4(scalar $cg, scalar $expr, str $name) int {
         if ($name eq "math::fmod") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_fmod", $args, 2);
-            return 1;
-        }
-
-        if ($name eq "math::sinh") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_sinh", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::cosh") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_cosh", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "math::tanh") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_tanh", $args, 1);
             return 1;
         }
 
@@ -6182,27 +6128,27 @@ func gen_builtin_g5(scalar $cg, scalar $expr, str $name) int {
         }
 
         # write_fd(fd, str) - write to file descriptor
-        if ($name eq "write_fd" || $name eq "sys::write_fd") {
+        if ($name eq "write_fd") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_write_fd", $args, 2);
             return 1;
         }
 
         # close_fd(fd) - close file descriptor
-        if ($name eq "close_fd" || $name eq "sys::close_fd") {
+        if ($name eq "close_fd") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_close_fd", $args, 1);
             return 1;
         }
 
         # getpid() - get process ID
-        if ($name eq "getpid" || $name eq "sys::getpid") {
+        if ($name eq "getpid") {
             emit($cg, "strada_new_int(getpid())");
             return 1;
         }
 
         # unlink(path) - delete file
-        if ($name eq "unlink" || $name eq "sys::unlink") {
+        if ($name eq "unlink") {
             my scalar $args = $expr->{"args"};
             gen_call_with_arg_cleanup($cg, "strada_unlink", $args, 1);
             return 1;
@@ -6444,212 +6390,6 @@ func gen_builtin_g5(scalar $cg, scalar $expr, str $name) int {
             }
             return 1;
         }
-        
-        # abs - absolute value
-        if ($name eq "math::abs") {
-            gen_call_with_arg_cleanup($cg, "strada_abs", $expr->{"args"}, 1);
-            return 1;
-        }
-        
-        # sqrt - square root
-        if ($name eq "math::sqrt") {
-            gen_call_with_arg_cleanup($cg, "strada_sqrt", $expr->{"args"}, 1);
-            return 1;
-        }
-        
-        # rand - random number
-        if ($name eq "math::rand") {
-            emit($cg, "strada_rand()");
-            return 1;
-        }
-        
-        # time - current timestamp
-        if ($name eq "sys::time") {
-            emit($cg, "strada_time()");
-            return 1;
-        }
-
-        # localtime - convert timestamp to local time hash
-        if ($name eq "sys::localtime") {
-            my scalar $args = $expr->{"args"};
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 0) {
-                gen_call_with_arg_cleanup($cg, "strada_localtime", $args, 1);
-            } else {
-                emit($cg, "strada_localtime(NULL)");
-            }
-            return 1;
-        }
-
-        # gmtime - convert timestamp to UTC time hash
-        if ($name eq "sys::gmtime") {
-            my scalar $args = $expr->{"args"};
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 0) {
-                gen_call_with_arg_cleanup($cg, "strada_gmtime", $args, 1);
-            } else {
-                emit($cg, "strada_gmtime(NULL)");
-            }
-            return 1;
-        }
-
-        # mktime - convert time hash to timestamp
-        if ($name eq "sys::mktime") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_mktime", $args, 1);
-            return 1;
-        }
-
-        # strftime - format time
-        if ($name eq "sys::strftime") {
-            my scalar $args = $expr->{"args"};
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 1) {
-                gen_call_with_arg_cleanup($cg, "strada_strftime", $args, 2);
-            } else {
-                my scalar $arg0 = $args->[0];
-                my int $a0_cleanup = needs_temp_cleanup($cg, $arg0);
-                if ($a0_cleanup == 1) {
-                    emit($cg, "({ StradaValue *__call_arg0 = ");
-                    gen_expression($cg, $arg0);
-                    emit($cg, "; " . guard_push($cg, "__call_arg0") . "StradaValue *__call_result = strada_strftime(__call_arg0, NULL); " . guard_rel($cg, "__call_arg0") . "__call_result; })");
-                } else {
-                    emit($cg, "strada_strftime(");
-                    gen_expression($cg, $arg0);
-                    emit($cg, ", NULL)");
-                }
-            }
-            return 1;
-        }
-
-        # ctime - convert timestamp to string
-        if ($name eq "sys::ctime") {
-            my scalar $args = $expr->{"args"};
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 0) {
-                gen_call_with_arg_cleanup($cg, "strada_ctime", $args, 1);
-            } else {
-                emit($cg, "strada_ctime(NULL)");
-            }
-            return 1;
-        }
-
-        # gettimeofday - high-res time
-        if ($name eq "sys::gettimeofday") {
-            emit($cg, "strada_gettimeofday()");
-            return 1;
-        }
-
-        # hires_time - floating point seconds
-        if ($name eq "sys::hires_time") {
-            emit($cg, "strada_hires_time()");
-            return 1;
-        }
-
-        # Memory profiler functions
-        if ($name eq "sys::memprof_enable") {
-            emit($cg, "(strada_memprof_enable(), strada_undef_static())");
-            return 1;
-        }
-        if ($name eq "sys::memprof_disable") {
-            emit($cg, "(strada_memprof_disable(), strada_undef_static())");
-            return 1;
-        }
-        if ($name eq "sys::memprof_report") {
-            emit($cg, "(strada_memprof_report(), strada_undef_static())");
-            return 1;
-        }
-        if ($name eq "sys::memprof_reset") {
-            emit($cg, "(strada_memprof_reset(), strada_undef_static())");
-            return 1;
-        }
-
-        # tv_interval - time interval
-        if ($name eq "sys::tv_interval") {
-            my scalar $args = $expr->{"args"};
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 1) {
-                gen_call_with_arg_cleanup($cg, "strada_tv_interval", $args, 2);
-            } else {
-                my scalar $arg0 = $args->[0];
-                my int $a0_cleanup = needs_temp_cleanup($cg, $arg0);
-                if ($a0_cleanup == 1) {
-                    emit($cg, "({ StradaValue *__call_arg0 = ");
-                    gen_expression($cg, $arg0);
-                    emit($cg, "; " . guard_push($cg, "__call_arg0") . "StradaValue *__call_result = strada_tv_interval(__call_arg0, NULL); " . guard_rel($cg, "__call_arg0") . "__call_result; })");
-                } else {
-                    emit($cg, "strada_tv_interval(");
-                    gen_expression($cg, $arg0);
-                    emit($cg, ", NULL)");
-                }
-            }
-            return 1;
-        }
-
-        # nanosleep - sleep nanoseconds
-        if ($name eq "sys::nanosleep") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_nanosleep_ns", $args, 1);
-            return 1;
-        }
-
-        # clock_gettime - get clock time
-        if ($name eq "sys::clock_gettime") {
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 0) {
-                gen_call_with_arg_cleanup($cg, "strada_clock_gettime", $expr->{"args"}, 1);
-            } else {
-                emit($cg, "strada_clock_gettime(NULL)");
-            }
-            return 1;
-        }
-
-        # clock_getres - get clock resolution
-        if ($name eq "sys::clock_getres") {
-            my int $arg_count = $expr->{"arg_count"};
-            if ($arg_count > 0) {
-                gen_call_with_arg_cleanup($cg, "strada_clock_getres", $expr->{"args"}, 1);
-            } else {
-                emit($cg, "strada_clock_getres(NULL)");
-            }
-            return 1;
-        }
-
-        # dl_open - open shared library
-        if ($name eq "sys::dl_open") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_open", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        # strada_read_meta_section - read .strada_meta ELF section (no dlopen)
-        if ($name eq "strada_deep_stack") {
-            gen_call_with_arg_cleanup($cg, "strada_deep_stack", $expr->{"args"}, 1);
-            return 1;
-        }
-        if ($name eq "strada_regex_error") {
-            gen_call_with_arg_cleanup($cg, "strada_regex_error", $expr->{"args"}, 2);
-            return 1;
-        }
-        if ($name eq "strada_file_mtime_ns") {
-            gen_call_with_arg_cleanup($cg, "strada_file_mtime_ns", $expr->{"args"}, 1);
-            return 1;
-        }
-        if ($name eq "strada_read_meta_section") {
-            gen_call_with_arg_cleanup($cg, "strada_read_meta_section", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        # strada_call_named_guarded - dlsym self + call under try frame
-        if ($name eq "strada_call_named_guarded") {
-            gen_call_with_arg_cleanup($cg, "strada_call_named_guarded", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # strada_dl_open_raw - internal raw library open
-        if ($name eq "strada_dl_open_raw") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_open_raw", $expr->{"args"}, 1);
-            return 1;
-        }
 
         # strada_dl_sym_raw - internal raw symbol lookup
         if ($name eq "strada_dl_sym_raw") {
@@ -6665,125 +6405,6 @@ func gen_builtin_g5(scalar $cg, scalar $expr, str $name) int {
 
         if ($name eq "strada_dl_call_export_info") {
             gen_call_with_arg_cleanup($cg, "strada_dl_call_export_info", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        # dl_sym - get symbol from library
-        if ($name eq "sys::dl_sym") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_sym", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_close - close library
-        if ($name eq "sys::dl_close") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_close", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        # dl_error - get last error
-        if ($name eq "sys::dl_error") {
-            emit($cg, "strada_dl_error()");
-            return 1;
-        }
-
-        # dl_call_int - call function returning int
-        if ($name eq "sys::dl_call_int") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_int", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_num - call function returning num
-        if ($name eq "sys::dl_call_num") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_num", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_str - call function returning string
-        if ($name eq "sys::dl_call_str") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_str", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_void - call function with no return
-        if ($name eq "sys::dl_call_void") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_void", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_int_sv - call function passing StradaValue* directly, returns int
-        if ($name eq "sys::dl_call_int_sv") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_int_sv", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_str_sv - call function passing StradaValue* directly, returns string
-        if ($name eq "sys::dl_call_str_sv") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_str_sv", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        # dl_call_void_sv - call function passing StradaValue* directly, no return
-        if ($name eq "sys::dl_call_void_sv") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_void_sv", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        if ($name eq "sys::dl_call_sv") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_sv", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        if ($name eq "sys::dl_call_export_info") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_export_info", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::dl_call_version") {
-            gen_call_with_arg_cleanup($cg, "strada_dl_call_version", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        # Pointer access for FFI
-        if ($name eq "sys::int_ptr") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_int_ptr", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::num_ptr") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_num_ptr", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::str_ptr") {
-            my scalar $args = $expr->{"args"};
-            gen_call_with_arg_cleanup($cg, "strada_str_ptr", $args, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::ptr_deref_int") {
-            gen_call_with_arg_cleanup($cg, "strada_ptr_deref_int", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::ptr_deref_num") {
-            gen_call_with_arg_cleanup($cg, "strada_ptr_deref_num", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::ptr_deref_str") {
-            gen_call_with_arg_cleanup($cg, "strada_ptr_deref_str", $expr->{"args"}, 1);
-            return 1;
-        }
-
-        if ($name eq "sys::ptr_set_int") {
-            gen_call_with_arg_cleanup($cg, "strada_ptr_set_int", $expr->{"args"}, 2);
-            return 1;
-        }
-
-        if ($name eq "sys::ptr_set_num") {
-            gen_call_with_arg_cleanup($cg, "strada_ptr_set_num", $expr->{"args"}, 2);
             return 1;
         }
 
@@ -7992,15 +7613,6 @@ func gen_builtin_g6(scalar $cg, scalar $expr, str $name) int {
             gen_trim_sv_builtin($cg, $expr->{"args"}->[0], 2, "__rt");
             return 1;
         }
-        
-        # cstruct_new - create new C struct
-        if ($name eq "sys::cstruct_new") {
-            emit($cg, "strada_cstruct_new(\"struct\", ");
-            my scalar $args = $expr->{"args"};
-            emit_int_operand($cg, $args->[0]);
-            emit($cg, ")");
-            return 1;
-        }
     return 0;
 }
 
@@ -8286,86 +7898,7 @@ func gen_builtin_g7_can(scalar $cg, scalar $expr) int {
     return 1;
 }
 
-# Split out of gen_builtin_g7 (keeps gcc's memory per function down).
-func gen_builtin_g7_cstruct_set_string(scalar $cg, scalar $expr) int {
-    my scalar $args = $expr->{"args"};
-    my scalar $st_arg = $args->[0];
-    my scalar $field_arg = $args->[1];
-    my scalar $val_arg = $args->[3];
-    my int $st_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $st_arg) == 1;
-    my int $fld_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $field_arg) == 1;
-    my int $val_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $val_arg) == 1;
-    emit($cg, "({ StradaValue *__css_st = ");
-    gen_expression($cg, $st_arg);
-    my int $hpd9 = 0;
-    if (($st_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd9 = 1; emit($cg, "; strada_cleanup_push(__css_st)"); }
-    emit($cg, "; StradaValue *__css_fv = ");
-    gen_expression($cg, $field_arg);
-    my int $hpd8 = 0;
-    if (($fld_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd8 = 1; emit($cg, "; strada_cleanup_push(__css_fv)"); }
-    emit($cg, "; int64_t __css_off = ");
-    emit_int_operand($cg, $args->[2]);
-    emit($cg, "; StradaValue *__css_vv = ");
-    gen_expression($cg, $val_arg);
-    emit($cg, "; char *__css_fs = strada_to_str_ss(__css_fv); char *__css_vs = strada_to_str_ss(__css_vv); strada_cstruct_set_string(__css_st, __css_fs, __css_off, __css_vs); strada_cstr_free(__css_fs); strada_cstr_free(__css_vs); ");
-    if ($val_cl == 1) { emit($cg, "strada_decref(__css_vv); "); }
-    if ($fld_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd8, "__css_fv") . ""); }
-    if ($st_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd9, "__css_st") . ""); }
-    emit($cg, "strada_undef_static(); })");
-    return 1;
-}
-
 func gen_builtin_g7(scalar $cg, scalar $expr, str $name) int {
-        
-        # cstruct_set_int - set int field in C struct
-        if ($name eq "sys::cstruct_set_int") {
-            my scalar $args = $expr->{"args"};
-            my scalar $st_arg = $args->[0];
-            my scalar $field_arg = $args->[1];
-            my int $st_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $st_arg) == 1;
-            my int $fld_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $field_arg) == 1;
-            emit($cg, "({ StradaValue *__csi_st = ");
-            gen_expression($cg, $st_arg);
-            my int $hpd13 = 0;
-            if (($st_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd13 = 1; emit($cg, "; strada_cleanup_push(__csi_st)"); }
-            emit($cg, "; StradaValue *__csi_v = ");
-            gen_expression($cg, $field_arg);
-            my int $hpd12 = 0;
-            if (($fld_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd12 = 1; emit($cg, "; strada_cleanup_push(__csi_v)"); }
-            emit($cg, "; char *__csi_s = strada_to_str_ss(__csi_v); int64_t __csi_off = ");
-            emit_int_operand($cg, $args->[2]);
-            emit($cg, "; int64_t __csi_val = ");
-            emit_int_operand($cg, $args->[3]);
-            emit($cg, "; strada_cstruct_set_int(__csi_st, __csi_s, __csi_off, __csi_val); strada_cstr_free(__csi_s); ");
-            if ($fld_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd12, "__csi_v") . ""); }
-            if ($st_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd13, "__csi_st") . ""); }
-            emit($cg, "strada_undef_static(); })");
-            return 1;
-        }
-
-        # cstruct_get_int - get int field from C struct
-        if ($name eq "sys::cstruct_get_int") {
-            my scalar $args = $expr->{"args"};
-            my scalar $st_arg = $args->[0];
-            my scalar $field_arg = $args->[1];
-            my int $st_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $st_arg) == 1;
-            my int $fld_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $field_arg) == 1;
-            emit($cg, "({ StradaValue *__cgi_st = ");
-            gen_expression($cg, $st_arg);
-            my int $hpd11 = 0;
-            if (($st_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd11 = 1; emit($cg, "; strada_cleanup_push(__cgi_st)"); }
-            emit($cg, "; StradaValue *__cgi_v = ");
-            gen_expression($cg, $field_arg);
-            my int $hpd10 = 0;
-            if (($fld_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd10 = 1; emit($cg, "; strada_cleanup_push(__cgi_v)"); }
-            emit($cg, "; char *__cgi_s = strada_to_str_ss(__cgi_v); int64_t __cgi_off = ");
-            emit_int_operand($cg, $args->[2]);
-            emit($cg, "; int64_t __cgi_r = strada_cstruct_get_int(__cgi_st, __cgi_s, __cgi_off); strada_cstr_free(__cgi_s); ");
-            if ($fld_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd10, "__cgi_v") . ""); }
-            if ($st_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd11, "__cgi_st") . ""); }
-            emit($cg, "strada_new_int(__cgi_r); })");
-            return 1;
-        }
         
         # reverse - reverse a string or array
         if ($name eq "reverse") {
@@ -8437,37 +7970,6 @@ func gen_builtin_g7(scalar $cg, scalar $expr, str $name) int {
             return 1;
         }
         
-        # cstruct_set_string - set string field in C struct
-        if ($name eq "sys::cstruct_set_string") {
-            return gen_builtin_g7_cstruct_set_string($cg, $expr);
-        }
-
-        # cstruct_set_double - set double field in C struct
-        if ($name eq "sys::cstruct_set_double") {
-            my scalar $args = $expr->{"args"};
-            my scalar $st_arg = $args->[0];
-            my scalar $field_arg = $args->[1];
-            my int $st_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $st_arg) == 1;
-            my int $fld_cl = $cg->{"cleanup_enabled"} == 1 && needs_temp_cleanup($cg, $field_arg) == 1;
-            emit($cg, "({ StradaValue *__csd_st = ");
-            gen_expression($cg, $st_arg);
-            my int $hpd7 = 0;
-            if (($st_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd7 = 1; emit($cg, "; strada_cleanup_push(__csd_st)"); }
-            emit($cg, "; StradaValue *__csd_v = ");
-            gen_expression($cg, $field_arg);
-            my int $hpd6 = 0;
-            if (($fld_cl == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd6 = 1; emit($cg, "; strada_cleanup_push(__csd_v)"); }
-            emit($cg, "; char *__csd_s = strada_to_str_ss(__csd_v); int64_t __csd_off = ");
-            emit_int_operand($cg, $args->[2]);
-            emit($cg, "; double __csd_d = ");
-            emit_num_operand($cg, $args->[3]);
-            emit($cg, "; strada_cstruct_set_double(__csd_st, __csd_s, __csd_off, __csd_d); strada_cstr_free(__csd_s); ");
-            if ($fld_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd6, "__csd_v") . ""); }
-            if ($st_cl == 1) { emit($cg, "" . cleanup_pd_str($hpd7, "__csd_st") . ""); }
-            emit($cg, "strada_undef_static(); })");
-            return 1;
-        }
-        
         # cast_int - cast value to int
         if ($name eq "cast_int") {
             my scalar $args = $expr->{"args"};
@@ -8511,55 +8013,6 @@ func gen_builtin_g7(scalar $cg, scalar $expr, str $name) int {
                 emit($cg, guard_rel($cg, "__cs_v"));
             }
             emit($cg, "__cs_r; })");
-            return 1;
-        }
-        
-        # cstruct_get_string - get string field from C struct
-        if ($name eq "sys::cstruct_get_string") {
-            my scalar $args = $expr->{"args"};
-            my scalar $field_arg = $args->[1];
-            emit($cg, "({ StradaValue *__cgs_v = ");
-            gen_expression($cg, $field_arg);
-            my int $hpd5 = 0;
-            if ((needs_temp_cleanup($cg, $field_arg) == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd5 = 1; emit($cg, "; strada_cleanup_push(__cgs_v)"); }
-            emit($cg, "; char *__cgs_s = strada_to_str_ss(__cgs_v); const char *__cgs_r = strada_cstruct_get_string(");
-            gen_expression($cg, $args->[0]);
-            emit($cg, ", __cgs_s, strada_to_int(");
-            gen_expression($cg, $args->[2]);
-            emit($cg, ")); strada_cstr_free(__cgs_s); ");
-            if (needs_temp_cleanup($cg, $field_arg) == 1) {
-                emit($cg, "" . cleanup_pd_str($hpd5, "__cgs_v") . "");
-            }
-            emit($cg, "strada_new_str(__cgs_r); })");
-            return 1;
-        }
-
-        # cstruct_get_double - get double field from C struct
-        if ($name eq "sys::cstruct_get_double") {
-            my scalar $args = $expr->{"args"};
-            my scalar $field_arg = $args->[1];
-            emit($cg, "({ StradaValue *__cgd_v = ");
-            gen_expression($cg, $field_arg);
-            my int $hpd4 = 0;
-            if ((needs_temp_cleanup($cg, $field_arg) == 1) == 1 && cleanup_push_useful($cg) == 1) { $hpd4 = 1; emit($cg, "; strada_cleanup_push(__cgd_v)"); }
-            emit($cg, "; char *__cgd_s = strada_to_str_ss(__cgd_v); double __cgd_r = strada_cstruct_get_double(");
-            gen_expression($cg, $args->[0]);
-            emit($cg, ", __cgd_s, strada_to_int(");
-            gen_expression($cg, $args->[2]);
-            emit($cg, ")); strada_cstr_free(__cgd_s); ");
-            if (needs_temp_cleanup($cg, $field_arg) == 1) {
-                emit($cg, "" . cleanup_pd_str($hpd4, "__cgd_v") . "");
-            }
-            emit($cg, "strada_new_num(__cgd_r); })");
-            return 1;
-        }
-        
-        # cstruct_ptr - get raw pointer from C struct
-        if ($name eq "sys::cstruct_ptr") {
-            my scalar $args = $expr->{"args"};
-            emit($cg, "strada_cstruct_ptr(");
-            gen_expression($cg, $args->[0]);
-            emit($cg, ")");
             return 1;
         }
 

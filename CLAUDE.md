@@ -2730,9 +2730,9 @@ reached gcc as "too few arguments"; that was no longer true by 2026-11-26.
 
 PCRE2 is required (2026-12-28, the user's decision): `./configure` rejects
 `--without-pcre2` and stops when no PCRE2 is found, and so does the Makefile.
-The `#ifndef HAVE_PCRE2` code is still in the runtime and the VM but nothing
-builds it; it gives wrong results without an error (`s/x/y/i` in the VM, `$1`
-in a replacement).
+The `#ifndef HAVE_PCRE2` code is still in the runtime: `make test`, a few tests and
+the hand-typed `gcc ... runtime/strada_runtime.c` commands in the docs build it.
+It gives wrong results without an error (`$1` in a replacement).
 
 ```strada
 if ($text =~ /(\w+)\s+(\d+)/) {
@@ -4649,9 +4649,7 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
     one C call), 3-argument `substr` / `substr_bytes` on a borrowed
     string, `socket_server_backlog`, `$h{"lit" . KEY} = VALUE` (value,
     then key) and `$x OP= E` on a boxed num variable
-    (`strada_new_num(strada_to_num(x) OP E)`: `x` is read first). The
-    `cstruct_*` blocks in the later handler groups are unreachable (the
-    g6 handlers take those names first).
+    (`strada_new_num(strada_to_num(x) OP E)`: `x` is read first).
   - **`$x += f()` where `f` assigns `$x`** on an unboxed `int` / `num`
     variable was left to C's unspecified order here (gcc and clang read
     `x` after the call, the VM before). Fixed in the tenth pass: the right
@@ -6511,6 +6509,14 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   the same bytes, so a change to the format goes in both. In the VM objects and
   tied containers take the slow way (`strada_pf_dec_plain`, `vm_pf_enc`). Test:
   `parallel_fork_quick_encoding`.
+
+- **`long double` is slow or short on ARM (2027-01-02)**: 128 bits in software on
+  Linux, a plain double on Apple's. New runtime code must not use it where speed
+  or precision matters. `sprintf`'s fast `%f` / `%e` / `%g` use `spf_scale` there
+  (doubles and a fused multiply-add, exact; ties go to `snprintf`), `long double`
+  elsewhere. Test: `sprintf_floats_and_base64_input`.
+- **Builtin handlers**: `gen_builtin_g1` ... `g8` are asked in that order, so a
+  second handler for a name further down is never reached (64 were removed).
 
 ### Stack Traces and Introspection
 

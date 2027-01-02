@@ -11104,6 +11104,48 @@ static int strada_spf_fast_int(const char *spec_buf, int64_t val, char *dst) {
     return strada_spf_fast_int_core(conv, left, zero, width, val, dst);
 }
 
+/* On 64-bit ARM a long double is a 128-bit number computed in software (or
+ * just a double, on Apple's), so the two formatters below scale with doubles
+ * there: spf_scale gives |v| * 10^k as a whole part and a rest in [0, 1) that
+ * is compared with 1/2 exactly. 10^k up to 22 is exact as a double, and the
+ * fused multiply-add gives the exact error of the product or quotient. */
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__TINYC__)
+#define SPF_SCALE_FMA 1
+#define SPF_EXACT 0x1p52     /* above it the spacing of doubles is 1 or more */
+/* -ffast-math (strada -Ofast) must not rearrange these steps */
+#define SPF_KEEP(x) __asm__("" : "+w"(x))
+/* 1: rounds up, 0: rounds down, -1: a tie, or not handled here. */
+static inline int spf_scale(double a, int k, uint64_t *whole) {
+    static const double p10[23] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    };
+    if (k < -22 || k > 22) return -1;
+    double p = p10[k < 0 ? -k : k], s, err;
+    if (k >= 0) {
+        s = a * p; SPF_KEEP(s);
+        if (!(s < SPF_EXACT)) return -1;
+        err = __builtin_fma(a, p, -s);
+    } else {
+        s = a / p; SPF_KEEP(s);
+        if (!(s < SPF_EXACT)) return -1;
+        err = __builtin_fma(-s, p, a);       /* the remainder: the sign of the error */
+    }
+    SPF_KEEP(err);
+    uint64_t w = (uint64_t)s;
+    double frac = s - (double)w; SPF_KEEP(frac);
+    if (frac == 0.0 && err < 0.0) {          /* just below the whole number */
+        if (w == 0) return -1;
+        *whole = w - 1;
+        return 1;
+    }
+    *whole = w;
+    /* frac is a multiple of the spacing of s, the error at most half of it */
+    if (frac != 0.5) return frac > 0.5;
+    return err > 0.0 ? 1 : err < 0.0 ? 0 : -1;
+}
+#endif
+
 /* Fast formatter for simple fixed-point float specs: "%f", "%.Nf"
  * (N <= 9), optional '-'/'0' flags and small width. Conversion is a
  * scaled long-double with an AMBIGUITY GUARD: the multiply a*10^N incurs
@@ -11115,9 +11157,11 @@ static int strada_spf_fast_int(const char *spec_buf, int64_t val, char *dst) {
  * rounded output, so results are bit-identical to glibc. Returns chars
  * written or -1 (fallback). dst must hold STRADA_SPF_FASTINT_MAX bytes. */
 static int strada_spf_fast_fixed(const char *spec_buf, double v, char *dst) {
+#ifndef SPF_SCALE_FMA
     static const long double p10l[10] = {
         1e0L, 1e1L, 1e2L, 1e3L, 1e4L, 1e5L, 1e6L, 1e7L, 1e8L, 1e9L
     };
+#endif
     static const uint64_t p10u[10] = {
         1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL,
         1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL
@@ -11157,6 +11201,12 @@ static int strada_spf_fast_fixed(const char *spec_buf, double v, char *dst) {
      * range where the margin analysis holds. */
     if (!(a < 9.0e17 / (double)p10u[prec])) return -1;
 
+#ifdef SPF_SCALE_FMA
+    uint64_t total = 0;
+    int up = spf_scale(a, prec, &total);
+    if (up < 0) return -1;
+    total += (uint64_t)up;
+#else
     long double scaled = (long double)a * p10l[prec];
     long double fl = floorl(scaled);
     long double frac = scaled - fl;
@@ -11167,6 +11217,7 @@ static int strada_spf_fast_fixed(const char *spec_buf, double v, char *dst) {
     if (dist <= margin) return -1;
 
     uint64_t total = (uint64_t)fl + (frac > 0.5L ? 1 : 0);
+#endif
     uint64_t ip = total / p10u[prec];
     uint64_t fp_part = total % p10u[prec];
 
@@ -11261,6 +11312,21 @@ static int strada_spf_fast_efg(const char *spec_buf, double v, char *dst) {
 
     /* decimal exponent estimate + correction */
     int e10 = (int)floor(log10(a));
+#ifdef SPF_SCALE_FMA
+    uint64_t lo = 1, hi, r = 0;
+    for (int k = 0; k < mdigits; k++) lo *= 10;                   /* 10^mdigits */
+    hi = lo * 10;
+    int up = -1;
+    for (int tries = 0; tries < 3; tries++) {
+        up = spf_scale(a, mdigits - e10, &r);
+        if (up < 0) return -1;
+        if (r < lo) { e10--; up = -1; continue; }
+        if (r >= hi) { e10++; up = -1; continue; }
+        break;
+    }
+    if (up < 0) return -1;
+    r += (uint64_t)up;
+#else
     long double scaled = 0.0L;
     uint64_t lo = 0, hi = 0;
     for (int tries = 0; tries < 3; tries++) {
@@ -11283,6 +11349,7 @@ static int strada_spf_fast_efg(const char *spec_buf, double v, char *dst) {
     long double dist = frac > 0.5L ? frac - 0.5L : 0.5L - frac;
     if (dist <= scaled * 0x1p-56L + 0x1p-56L) return -1;
     uint64_t r = (uint64_t)fl + (frac > 0.5L ? 1 : 0);
+#endif
     if (r >= hi) { /* rounding carried into a new digit */
         if (r % 10 != 0) return -1;   /* shouldn't happen; be safe */
         r /= 10; e10++;
@@ -29593,54 +29660,41 @@ StradaValue* strada_base64_decode(StradaValue *sv) {
         return strada_new_str("");
     }
 
-    /* MIME::Base64 semantics: ignore any non-base64 chars in the input
-     * (whitespace, control chars, etc.). Pre-pass to copy only the valid
-     * alphabet [A-Za-z0-9+/=] into a clean buffer, then decode that. */
-    unsigned char *clean = malloc(raw_len + 1);
-    if (!clean) { free(owned); return strada_new_str(""); }
-    size_t cn = 0;
-    for (size_t i = 0; i < raw_len; i++) {
-        unsigned char c = (unsigned char)str[i];
-        if ((c >= 'A' && c <= 'Z') ||
-            (c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') ||
-            c == '+' || c == '/' || c == '=') {
-            clean[cn++] = c;
-        }
-    }
-    clean[cn] = 0;
-    free(owned);
-    size_t len = cn;
-
-    /* MIME::Base64 semantics: decoding stops at the first '=' (padding ends
-     * the data), and an unpadded tail of 2 or 3 characters still yields 1
-     * or 2 bytes. The old 4-character loop dropped unpadded tails ("QQ" was
-     * "") and turned inner '=' into NUL bytes. */
-    size_t data_len = 0;
-    while (data_len < len && clean[data_len] != '=') data_len++;
-    size_t out_len = (data_len / 4) * 3;
-    size_t rem = data_len % 4;
-    if (rem == 2) out_len += 1; else if (rem == 3) out_len += 2;
-    unsigned char *result = malloc(out_len + 1);
-    if (!result) { free(clean); return strada_new_str(""); }
-    size_t j = 0;
+    /* As MIME::Base64: characters outside the alphabet (white space, line
+     * ends) are skipped, the first '=' ends the data, and a tail of 2 or 3
+     * characters without padding still gives 1 or 2 bytes. */
+    const unsigned char *in = (const unsigned char *)str, *end = in + raw_len;
+    unsigned char *result = malloc(raw_len / 4 * 3 + 4);
+    if (!result) { free(owned); return strada_new_str(""); }
+    size_t out_len = 0;
     uint32_t acc = 0;
     int nbits = 0;
-    for (size_t i = 0; i < data_len; i++) {
-        int8_t v = base64_decode_table[clean[i]];
-        if (v < 0) v = 0;
+    while (in < end) {
+        /* four letters in a row, with nothing left over from before */
+        while (nbits == 0 && end - in >= 4) {
+            uint32_t v = (uint32_t)base64_decode_table[in[0]] << 18 | (uint32_t)base64_decode_table[in[1]] << 12
+                       | (uint32_t)base64_decode_table[in[2]] << 6 | (uint32_t)base64_decode_table[in[3]];
+            if (v >> 24) break;              /* one of them is -1 */
+            result[out_len] = (unsigned char)(v >> 16);
+            result[out_len + 1] = (unsigned char)(v >> 8);
+            result[out_len + 2] = (unsigned char)v;
+            out_len += 3;
+            in += 4;
+        }
+        if (in >= end || *in == '=') break;
+        int8_t v = base64_decode_table[*in++];
+        if (v < 0) continue;
         acc = (acc << 6) | (uint32_t)v;
         nbits += 6;
         if (nbits >= 8) {
             nbits -= 8;
-            if (j < out_len) result[j++] = (unsigned char)((acc >> nbits) & 0xFF);
+            result[out_len++] = (unsigned char)(acc >> nbits);
         }
     }
-    out_len = j;
+    free(owned);
 
     result[out_len] = '\0';
     StradaValue *ret = strada_new_str_len((char *)result, out_len);
-    free(clean);
     free(result);
     return ret;
 }
