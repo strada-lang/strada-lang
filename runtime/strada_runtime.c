@@ -1724,11 +1724,26 @@ StradaValue* strada_idiv(StradaValue *a, StradaValue *b) {
 
 /* Check if a string is pure ASCII (no bytes >= 0x80) */
 static inline uint16_t strada_detect_ascii_flag(const char *s, size_t len) {
-    const unsigned char *p = (const unsigned char *)s;
-    for (size_t i = 0; i < len; i++) {
-        if (p[i] >= 0x80) return 0;
+    const uint64_t high = 0x8080808080808080ULL;
+    uint64_t a, b;
+    if (len < 8) {
+        for (size_t i = 0; i < len; i++) {
+            if ((unsigned char)s[i] >= 0x80) return 0;
+        }
+        return STRADA_SVf_ASCII;
     }
-    return STRADA_SVf_ASCII;
+    size_t i = 0;
+    for (; i + 16 <= len; i += 16) {
+        memcpy(&a, s + i, 8);
+        memcpy(&b, s + i + 8, 8);
+        if ((a | b) & high) return 0;
+    }
+    if (i + 8 <= len) {
+        memcpy(&a, s + i, 8);
+        if (a & high) return 0;
+    }
+    memcpy(&a, s + len - 8, 8);          /* the rest, with bytes seen before */
+    return (a & high) ? 0 : STRADA_SVf_ASCII;
 }
 
 static inline void strada_str_set_len_flags(StradaValue *sv, size_t len, uint16_t sflags) {
@@ -25784,6 +25799,19 @@ StradaValue* strada_reverse_sv(StradaValue *sv) {
     return result;
 }
 
+/* TOTAL bytes of S over and over: what is there already is copied, so the
+ * number of copies does not grow with the count. */
+void strada_repeat_fill(char *to, const char *s, size_t len, size_t total) {
+    if (len == 1) { memset(to, (unsigned char)*s, total); return; }
+    size_t have = len < total ? len : total;
+    memcpy(to, s, have);
+    while (have < total) {
+        size_t n = have < total - have ? have : total - have;
+        memcpy(to + have, to, n);
+        have += n;
+    }
+}
+
 char* strada_repeat(const char *str, int count) {
     if (!str || count <= 0) return strdup("");
 
@@ -25794,9 +25822,7 @@ char* strada_repeat(const char *str, int count) {
     char *result = malloc(total + 1);
     if (!result) return strdup("");
 
-    for (int i = 0; i < count; i++) {
-        memcpy(result + (i * len), str, len);
-    }
+    strada_repeat_fill(result, str, len, total);
     result[total] = '\0';
 
     return result;
@@ -25823,9 +25849,7 @@ StradaValue* strada_repeat_sv(StradaValue *sv, int64_t count) {
         if (ssv) strada_decref(ssv);
         strada_str_oom_abort(total);
     }
-    for (int64_t i = 0; i < count; i++) {
-        memcpy(buf + ((size_t)i * len), s, len);
-    }
+    strada_repeat_fill(buf, s, len, total);
     buf[total] = '\0';
     StradaValue *r = is_utf8 ? strada_new_str_len_utf8(buf, total) : strada_new_str_len(buf, total);
     free(buf);
@@ -34676,33 +34700,48 @@ StradaValue* strada_read_all_fd(StradaValue *fd_val) {
     int fd = (!STRADA_IS_TAGGED_INT(fd_val) && fd_val && fd_val->type == STRADA_SOCKET && fd_val->value.sock)
         ? fd_val->value.sock->fd : strada_fd_num(fd_val);
 
+    /* Read into a string's own block, grown as the data comes: a large
+     * result is not copied again at the end. */
     size_t capacity = 4096;
     size_t total = 0;
-    char *buf = malloc(capacity);
-    if (!buf) return strada_new_str("");
+    StradaString *ss = malloc(sizeof(StradaString) + capacity);
+    if (!ss) return strada_new_str("");
 
     while (1) {
         if (capacity - total < 2048) {
             capacity *= 2;
-            char *newbuf = realloc(buf, capacity);
-            if (!newbuf) {
-                free(buf);
+            StradaString *more = realloc(ss, sizeof(StradaString) + capacity);
+            if (!more) {
+                free(ss);
                 return strada_new_str("");
             }
-            buf = newbuf;
+            ss = more;
         }
         cc_blocking_enter();
-        ssize_t n = read(fd, buf + total, capacity - total - 1);
+        ssize_t n = read(fd, ss->data + total, capacity - total - 1);
         int rd_errno = errno;
         cc_blocking_leave();
         if (n < 0 && rd_errno == EINTR) continue;
         if (n <= 0) break;
         total += n;
     }
-    buf[total] = '\0';
     /* Binary-safe: preserve embedded NULs. */
-    StradaValue *result = strada_new_str_len(buf, total);
-    free(buf);
+    if (total < 65536 || total > UINT32_MAX) {     /* small ones from the pools; too long: the usual error */
+        StradaValue *result = strada_new_str_len(ss->data, total);
+        free(ss);
+        return result;
+    }
+    StradaString *fit = realloc(ss, sizeof(StradaString) + total + 1);
+    if (fit) ss = fit;
+    ss->refcount = 1;
+    ss->hash = 0;
+    ss->len = (uint32_t)total;
+    ss->data[total] = '\0';
+    StradaValue *result = strada_value_alloc();
+    result->type = STRADA_STR;
+    result->refcount = 1;
+    result->value.pv = ss->data;
+    strada_str_set_len_flags(result, total, strada_detect_ascii_flag(ss->data, total));
     return result;
 }
 
@@ -39479,7 +39518,11 @@ static StradaValue *pf_dec(PfIn *in, int depth) {          /* NULL: give up */
 }
 static StradaValue *pf_dec_top(StradaValue *sv, int plain) {
     if (!sv || STRADA_IS_TAGGED_INT(sv) || sv->type != STRADA_STR || !sv->value.pv || (sv->meta && sv->meta->is_tied)) return strada_new_undef();
-    PfIn in = { sv->value.pv, sv->value.pv + STRADA_STR_BYTELEN(sv), 0, 0, plain, NULL };
+    const char *p = sv->value.pv;
+    size_t len = STRADA_STR_BYTELEN(sv);
+    /* a job's whole frame ("SPAR1V" ... "."): its value, without a copy of it */
+    if (len > 7 && memcmp(p, "SPAR1", 5) == 0 && (p[5] == 'V' || p[5] == 'E') && p[len - 1] == '.') { p += 6; len -= 7; }
+    PfIn in = { p, p + len, 0, 0, plain, NULL };
     StradaValue *r = pf_dec(&in, 0);
     if (r && in.p != in.end) { strada_decref(r); r = NULL; }
     char *cls = NULL;
@@ -42715,19 +42758,15 @@ StradaValue* strada_string_repeat(StradaValue *sv, int64_t count) {
         { char m[128]; snprintf(m, sizeof(m), "String repeat result too long (%zu bytes x %lld; the limit is 4 GB)", len, (long long)count); strada_die("%s", m); }
     }
     size_t total = len * (size_t)count;
-    char *buf = malloc(total + 1);
-    if (!buf) {
-        free(owned);
-        if (fetched) strada_decref(fetched);
-        return strada_new_str("");
-    }
-    for (int64_t i = 0; i < count; i++) {
-        memcpy(buf + (size_t)i * len, str, len);
-    }
-    buf[total] = '\0';
+    StradaString *ss = ss_new_uninit((uint32_t)total);
+    strada_repeat_fill(ss->data, str, len, total);
+    ss->data[total] = '\0';
+    StradaValue *res = strada_value_alloc();
+    res->type = STRADA_STR;
+    res->refcount = 1;
+    res->value.pv = ss->data;
+    strada_str_set_len_flags(res, total, strada_detect_ascii_flag(str, len));
     free(owned);
-    StradaValue *res = strada_new_str_len(buf, total);
-    free(buf);
     if (src_utf8 && res && !STRADA_IS_TAGGED_INT(res) && res->type == STRADA_STR) {
         STRADA_SET_UTF8_FLAG(res);
     }

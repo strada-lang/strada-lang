@@ -6510,6 +6510,9 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   tied containers take the slow way (`strada_pf_dec_plain`, `vm_pf_enc`). Test:
   `parallel_fork_quick_encoding`.
 
+  `pf_dec` also takes a job's whole frame ("SPAR1V" ... "."): `result` does not cut
+  the value out first. What is left of a large result's time is the parent making
+  the values again (0.5 us for a hash of three).
 - **`long double` is slow or short on ARM (2027-01-02)**: 128 bits in software on
   Linux, a plain double on Apple's. New runtime code must not use it where speed
   or precision matters. `sprintf`'s fast `%f` / `%e` / `%g` use `spf_scale` there

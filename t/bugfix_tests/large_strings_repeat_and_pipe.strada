@@ -1,0 +1,56 @@
+# EXPECT: 0 wrong
+# Repeated strings (X x N is filled by copying what is there already), reading a
+# descriptor to its end straight into a string, the test for non-ASCII bytes eight
+# at a time, and Parallel::Fork results read without a copy of the whole frame.
+use lib "lib";
+use Parallel::Fork;
+
+my int $wrong = 0;
+func same(str $what, scalar $got, scalar $want) void {
+    if ($got ne $want || length($got) != length($want)) { $wrong++; say("wrong: ", $what, " ", length($got), " ", length($want)); }
+}
+func slow(str $s, int $n) str { my str $r = ""; for (my int $i = 0; $i < $n; $i++) { $r .= $s; } return $r; }
+
+func through_pipe(scalar $data) scalar {
+    my $p = core::pipe();
+    my int $pid = core::fork();
+    if ($pid == 0) { core::close_fd($p->[0]); core::write_fd($p->[1], $data); core::_exit(0); }
+    core::close_fd($p->[1]);
+    my $got = core::read_all_fd($p->[0]);
+    core::close_fd($p->[0]);
+    core::waitpid($pid, 0);
+    return $got;
+}
+
+func main() int {
+    my @parts = ("x", "ab", "abc", "\0", "a\0b", "0123456789abcdefg", "\x{e9}", "a\x{263a}b", core::byte(200), 7, 2.5);
+    foreach my $s (@parts) {
+        foreach my int $n (0, 1, 2, 3, 4, 7, 8, 9, 31, 64, 100) { same("repeat " . $n, $s x $n, slow($s, $n)); }
+    }
+    # one byte above 127 at every place of a text: length() must count characters
+    for (my int $len = 1; $len < 40; $len++) {
+        for (my int $at = 0; $at < $len; $at++) {
+            my $t = ("a" x $at) . "\x{e9}" . ("b" x ($len - $at - 1));
+            if (length($t) != $len || uc($t) ne ("A" x $at) . "\x{c9}" . ("B" x ($len - $at - 1))) { $wrong++; say("wrong: one character of ", $len, " at ", $at); }
+        }
+    }
+    foreach my int $n (0, 1, 2047, 2048, 4095, 4096, 65535, 65536, 65537, 300001) {
+        my $data = core::byte(0) . ("y" x $n) . core::byte(255);
+        same("pipe " . $n, through_pipe($data), $data);
+        my $plain = "z" x $n;
+        my $got = through_pipe($plain);
+        same("pipe text " . $n, $got, $plain);
+        $got .= "!";
+        same("pipe text, longer " . $n, $got, $plain . "!");
+        my $r = Parallel::Fork::run(func () { return { "t" => $data, "n" => $n, "w" => "\x{263a}" x $n }; });
+        same("job " . $n, $r->{"t"}, $data);
+        same("job characters " . $n, $r->{"w"}, "\x{263a}" x $n);
+    }
+    # results that look like the frame they travel in
+    foreach my $s ("SPAR1VU.", "SPAR1V", ".", "", "SPAR1ES1:x.") {
+        same("frame", Parallel::Fork::run(func () { return $s; }), $s);
+        same("freeze", Parallel::Fork::thaw(Parallel::Fork::freeze($s)), $s);
+    }
+    say($wrong, " wrong");
+    return 0;
+}

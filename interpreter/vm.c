@@ -17781,7 +17781,7 @@ static VMValue vm_str_repeat(VMValue str, VMValue count) {
     vm_gc_init_hdr(&vs->hdr, VM_OBJ_STR);
     if (vm_is_utf8(str)) vs->hdr.is_utf8 = 1;
     vs->len = (uint32_t)total;
-    for (int64_t i = 0; i < n; i++) memcpy(vs->data + (size_t)i * slen, s, slen);
+    strada_repeat_fill(vs->data, s, slen, total);
     vs->data[total] = 0;
     return VM_MAKE_PTR(vs);
 }

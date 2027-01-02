@@ -1335,6 +1335,7 @@ char* strada_reverse(const char *str);
 StradaValue* strada_reverse_sv(StradaValue *sv);  /* Generic reverse for strings and arrays */
 char* strada_repeat(const char *str, int count);
 StradaValue* strada_repeat_sv(StradaValue *sv, int64_t count);
+void strada_repeat_fill(char *to, const char *s, size_t len, size_t total);
 StradaValue* strada_replace_sv(StradaValue *str_sv, StradaValue *find_sv, StradaValue *repl_sv, int global);
 char* strada_chr(int code);
 StradaValue* strada_chr_sv(int code);  /* Binary-safe version that handles NUL bytes */

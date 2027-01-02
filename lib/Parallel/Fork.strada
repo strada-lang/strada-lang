@@ -671,7 +671,8 @@ func result(scalar $self) scalar {
         }
         if ($status eq "V" || $status eq "E") {
             try {
-                $self->{"value"} = Parallel::Fork::thaw(substr($buf, 6, $blen - 7));
+                my scalar $quick = core::pf_dec($buf);     # knows a frame
+                $self->{"value"} = defined($quick) ? $quick : Parallel::Fork::thaw(substr($buf, 6, $blen - 7));
                 $self->{"state"} = $status eq "V" ? 1 : 2;
             } catch ($e) {
                 $self->{"value"} = $e;

@@ -4,7 +4,11 @@
 
 - **`Parallel::Fork` packs results and messages in the runtime**: large results
   and messages are several times faster. Ordinary data only; tied values and the
-  like take the way they took before. The number `-0.0` arrives as `-0.0`.
+  like take the way they took before. The number `-0.0` arrives as `-0.0`. A
+  text of 22 MB takes about 70 ms from a job to its parent where it took 130.
+- **Strings**: the test whether a new text has non-ASCII characters looks at 8
+  bytes at a time (programs that handle much text: 3 to 7% fewer instructions),
+  and `"x" x 22000000` takes 7 ms where it took 76.
 - **`strada-interp`**: a hash handed to a builtin function or got from one keeps
   its keys' kind (characters or bytes); a key with non-ASCII characters arrived
   as bytes.
