@@ -215,7 +215,7 @@ fi
 aud_r8_record "$boot_ok" "R8-C12 bootstrap/stradac defaults, try return/last, +=/.=, multi-push/unshift, \\x41" "$boot_diag"
 
 # 10. R8-RT7: -DSTRADA_NO_TLS compiles runtime cleanly
-notls_out=$($GCC -DSTRADA_NO_TLS -fsyntax-only -I"$PROJECT_DIR/runtime" "$PROJECT_DIR/runtime/strada_runtime.c" 2>&1) && notls_rc=0 || notls_rc=$?
+notls_out=$($GCC -DSTRADA_NO_TLS -DHAVE_PCRE2 $STRADA_PCRE2_CFLAGS -fsyntax-only -I"$PROJECT_DIR/runtime" "$PROJECT_DIR/runtime/strada_runtime.c" 2>&1) && notls_rc=0 || notls_rc=$?
 if [ "$notls_rc" -eq 0 ]; then
     aud_r8_record 0 "R8-RT7 strada_runtime.c compiles under -DSTRADA_NO_TLS" ""
 else

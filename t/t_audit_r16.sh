@@ -90,44 +90,20 @@ ext_rc=$?
 [ "$ext_rc" -eq 0 ] && printf '%s\n' "$ext_out" | grep -qx "R16_EXT_DESTROY_OK"
 r16_record $? "S1-2 cycle GC fires ext_destroy on unblessed & STRADA_CELL cycles" "rc=$ext_rc out=$ext_out"
 
-# 3. S1-3: POSIX fallback (#ifndef HAVE_PCRE2) s///g match count + NUL-safe len2
-cat > "$r16_dir/r16_posix_regex.c" << 'EOF'
-#include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "strada_runtime.h"
-
-int main(void) {
-    char *out = NULL;
-    size_t out_len = 0;
-    int cnt = strada_regex_replace_capture_len2(
-        "ab1ab2ab", 8, 0,
-        "ab", 2,
-        "X\0Y", 3,
-        "", 1, &out, &out_len);
-    assert(cnt == 3);
-    assert(out_len == 11);
-    assert(memcmp(out, "X\0Y1X\0Y2X\0Y", 11) == 0);
-    free(out);
-
-    char *out2 = NULL;
-    int cnt2 = strada_regex_replace_capture("aaa", "a", "b", "", 1, &out2);
-    assert(cnt2 == 3);
-    assert(strcmp(out2, "bbb") == 0);
-    free(out2);
-
-    printf("R16_POSIX_REGEX_OK\n");
-    return 0;
-}
+# 3. The runtime compiled without PCRE2 is an error that says what to do (it
+# had a POSIX regex fallback that gave wrong results)
+pox_out=$($GCC -fsyntax-only -UHAVE_PCRE2 -I"$PROJECT_DIR/runtime" "$PROJECT_DIR/runtime/strada_runtime.c" 2>&1) && pox_rc=0 || pox_rc=$?
+[ "$pox_rc" -ne 0 ] && printf '%s\n' "$pox_out" | grep -q "the Strada runtime needs PCRE2.*--embed-ldflags"
+r16_record $? "the runtime without PCRE2 does not compile" "rc=$pox_rc out=$(printf '%s' "$pox_out" | head -c 300)"
+# ... and the documented command gives working regexes
+cat > "$r16_dir/by_hand.strada" << 'EOF'
+func main() int { my $s = "John Smith"; $s =~ s/(\w+) (\w+)/$2, $1/; say($s); return 0; }
 EOF
-pox_out=$($GCC -O0 -UHAVE_PCRE2 -UPCRE2_STATIC -DSTRADA_NO_TLS -I"$PROJECT_DIR/runtime" \
-    "$r16_dir/r16_posix_regex.c" "$PROJECT_DIR/runtime/strada_runtime.c" \
-    -lm -ldl -lpthread -o "$r16_dir/r16_posix_regex" 2>&1 \
-    && timeout 20 "$r16_dir/r16_posix_regex" 2>&1)
-pox_rc=$?
-[ "$pox_rc" -eq 0 ] && printf '%s\n' "$pox_out" | grep -qx "R16_POSIX_REGEX_OK"
-r16_record $? "S1-3 POSIX regex fallback s///g count and NUL-safe replacement" "rc=$pox_rc out=$pox_out"
+hand_out=$("$PROJECT_DIR/stradac" "$r16_dir/by_hand.strada" "$r16_dir/by_hand.c" 2>&1 \
+    && $GCC -O0 -o "$r16_dir/by_hand" "$r16_dir/by_hand.c" -I"$PROJECT_DIR/runtime" $("$PROJECT_DIR/strada" --embed-ldflags) 2>&1 \
+    && "$r16_dir/by_hand" 2>&1)
+[ "$hand_out" = "Smith, John" ]
+r16_record $? "a program linked by hand with --embed-ldflags" "out=$hand_out"
 
 # 4. S2-5: binary // defined-or must not disable regex // scanning in Lexer or stradapp
 cat > "$r16_dir/pp_dor_regex.strada" << 'EOF'

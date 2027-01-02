@@ -1529,7 +1529,7 @@ gcc -shared -fPIC -o libmylib.so mylib.c -I/path/to/strada/runtime -lssl -lcrypt
 
 **Important:** Link Strada programs with `-rdynamic` so the shared library can call runtime functions:
 ```bash
-gcc -rdynamic -o myprog myprog.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o myprog myprog.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 The `./strada` wrapper script does this automatically.
@@ -1614,8 +1614,7 @@ int main(int argc, char **argv) {
 ./stradac mylib.strada mylib.c
 
 # 2. Compile and link
-gcc -o myprogram main.c mylib.c runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+gcc -o myprogram main.c mylib.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ### Type Conversion Helpers

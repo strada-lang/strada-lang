@@ -222,17 +222,15 @@ For more control:
 ./stradac program.strada program.c
 
 # Compile C to executable
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
-
-# With threading support
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm -lpthread
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 
 # With debug symbols
-gcc -g -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
-
-# For FFI with rdynamic
-gcc -rdynamic -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -g -o program program.c -Iruntime $(./strada --embed-ldflags)
 ```
+
+`./strada --embed-ldflags` prints the runtime object, the libraries it needs and
+`-rdynamic` (which C code that calls back into Strada needs). Do not compile
+`runtime/strada_runtime.c` into the program: it needs PCRE2 and its options.
 
 ## Directory Structure
 
@@ -321,19 +319,11 @@ sudo apt-get install gcc
 xcode-select --install
 ```
 
-### "cannot find -ldl"
-
-On some systems, libdl is part of libc:
-```bash
-# Try without -ldl
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -lm
-```
-
 ### "strada_runtime.h: No such file"
 
 Ensure you're including the runtime directory:
 ```bash
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ### Bootstrap compiler fails
@@ -351,7 +341,7 @@ This may indicate a bug. Try:
 ```bash
 # Use bootstrap compiler directly
 ./bootstrap/stradac program.strada output.c
-gcc -o program output.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o program output.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ## Building Optional Components

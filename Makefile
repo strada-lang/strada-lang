@@ -360,7 +360,7 @@ $(RUNTIME_TCC_OBJ): $(RUNTIME_SRC) $(RUNTIME_HDR) $(RUNTIME_DIR)/strada_runtime_
 runtime: $(RUNTIME_DIR)/test_runtime
 
 $(RUNTIME_DIR)/test_runtime: $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(RUNTIME_HDR) $(if $(filter 1,$(BUNDLED_PCRE2)),$(VENDOR_PCRE2_LIB))
-	$(CC) $(CFLAGS) -o $@ $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(MM_DEFINES) -DHAVE_PCRE2 $(PCRE2_CFLAGS) -o $@ $(RUNTIME_DIR)/test_runtime.c $(RUNTIME_SRC) $(LDFLAGS)
 
 # Test the runtime
 test: runtime

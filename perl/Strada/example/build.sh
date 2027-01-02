@@ -18,6 +18,8 @@ gcc -shared -fPIC -rdynamic \
     math_lib.c \
     $RUNTIME/strada_runtime.c \
     -I$RUNTIME \
+    -DHAVE_PCRE2 -DPCRE2_STATIC -I$STRADA_ROOT/vendor/pcre2/src \
+    $STRADA_ROOT/vendor/pcre2/libpcre2-8.a \
     -ldl -lm
 
 echo "Built libmath.so"

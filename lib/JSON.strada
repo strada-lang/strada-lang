@@ -450,7 +450,7 @@ static void json_enc(JsonB *b, StradaValue *v, int canonical, int depth) {
                 return;
             }
             char tmp[64];
-            int n = snprintf(tmp, sizeof(tmp), "%.15g", d);
+            int n = strada_num_g15(d, tmp, sizeof(tmp));
             if (n < 0) n = 0;
             if ((size_t)n >= sizeof(tmp)) n = (int)(sizeof(tmp) - 1);
             tmp[n] = '\0';

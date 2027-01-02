@@ -271,7 +271,7 @@ Memory-management features (compile-time, default on): cycle collector (`--with/
 
 # Two-step compilation (manual)
 ./stradac input.strada output.c
-gcc -o output output.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o output output.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 **LTO (Link-Time Optimization)**: At `-O2` and above, the `strada` script automatically adds `-flto` to the gcc invocation, enabling cross-function inlining across the generated C code and the runtime. At `-O3` and `-Ofast`, `-march=native` is also added for CPU-specific tuning. This dramatically improves function call performance by allowing GCC to inline small runtime functions.
@@ -2730,9 +2730,9 @@ reached gcc as "too few arguments"; that was no longer true by 2026-11-26.
 
 PCRE2 is required (2026-12-28, the user's decision): `./configure` rejects
 `--without-pcre2` and stops when no PCRE2 is found, and so does the Makefile.
-The `#ifndef HAVE_PCRE2` code is still in the runtime: `make test`, a few tests and
-the hand-typed `gcc ... runtime/strada_runtime.c` commands in the docs build it.
-It gives wrong results without an error (`$1` in a replacement).
+`strada_runtime.c` compiled without `-DHAVE_PCRE2` is an `#error` (2027-01-02;
+until then it had POSIX regexes there, with wrong results and no message). By
+hand, link the built runtime: `gcc prog.c -Iruntime $(./strada --embed-ldflags)`.
 
 ```strada
 if ($text =~ /(\w+)\s+(\d+)/) {
@@ -6514,7 +6514,11 @@ item has a test, `t/bugfix_tests/sec_*.strada`.
   Linux, a plain double on Apple's. New runtime code must not use it where speed
   or precision matters. `sprintf`'s fast `%f` / `%e` / `%g` use `spf_scale` there
   (doubles and a fused multiply-add, exact; ties go to `snprintf`), `long double`
-  elsewhere. Test: `sprintf_floats_and_base64_input`.
+  elsewhere. Test: `sprintf_floats_and_base64_input`. A number becomes text
+  through `strada_num_g15` (runtime, VM, JSON): never `snprintf("%.15g")`, which
+  is five times slower on ARM and writes "3,14" in some locales.
+  Every program contains it, so it must not call libm: that loads libm.so at each
+  start (bench_startup +16%).
 - **Builtin handlers**: `gen_builtin_g1` ... `g8` are asked in that order, so a
   second handler for a name further down is never reached (64 were removed).
 

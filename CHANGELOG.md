@@ -13,6 +13,13 @@
   (333), `%.2f` 117 (190). The text is the same.
 - **`core::base64_decode`** reads its input once: about a fifth of the
   instructions.
+- **Numbers with a fraction become text four to five times faster on 64-bit ARM**
+  (`"$x"`, `say`, `join`, JSON), and with a "." also in a program that has set a
+  locale with a decimal comma.
+- **`runtime/strada_runtime.c` compiled by hand needs `-DHAVE_PCRE2`**: without
+  it, regexes gave wrong results silently; now it does not compile and says what
+  to do. Link the built runtime: `gcc prog.c -Iruntime $(strada --embed-ldflags)`.
+  The Perl module `Strada` (`perl/Strada`) builds its runtime with PCRE2.
 
 ## 0.9.1 (2027-01-01)
 

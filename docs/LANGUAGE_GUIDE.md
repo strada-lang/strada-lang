@@ -94,7 +94,7 @@ make run PROG=test_simple
 
 # Two-step compilation (manual)
 ./stradac hello.strada hello.c
-gcc -o hello hello.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o hello hello.c -Iruntime $(./strada --embed-ldflags)
 ./hello
 ```
 
@@ -5079,8 +5079,7 @@ int main(int argc, char **argv) {
 ### Step 4: Compile and Link
 
 ```bash
-gcc -o myprogram main.c mylib.c runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+gcc -o myprogram main.c mylib.c -Iruntime $(./strada --embed-ldflags)
 ./myprogram
 ```
 

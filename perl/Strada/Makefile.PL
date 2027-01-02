@@ -82,6 +82,21 @@ unless (-f $runtime_src) {
 # Detect libffi. When present, Strada::call() dispatches through libffi and
 # accepts an arbitrary number of arguments; without it, calls are capped at 4.
 # The module builds either way.
+# The runtime needs PCRE2: the copy Strada was built with, else the system's.
+my ($pcre_flags, $pcre_lib, $pcre_sys) = ('-DHAVE_PCRE2', '', '');
+my $pcre_dir = "$runtime_inc/../vendor/pcre2";
+if (-f "$pcre_dir/src/pcre2.h" && -f "$pcre_dir/libpcre2-8.a") {
+    $pcre_flags .= " -DPCRE2_STATIC -I$pcre_dir/src";
+    $pcre_lib = "$pcre_dir/libpcre2-8.a";
+} elsif (system('pkg-config --exists libpcre2-8 2>/dev/null') == 0) {
+    chomp(my $c = `pkg-config --cflags libpcre2-8 2>/dev/null`);
+    $pcre_flags .= " $c";
+    $pcre_sys = ' -lpcre2-8';
+} else {
+    die "Cannot find PCRE2 (looked in $pcre_dir and asked pkg-config).\n" .
+        "Build Strada first (make), or install libpcre2-dev.\n";
+}
+
 my ($ffi_inc, $ffi_libs, $ffi_define) = ('', '', '');
 if (system('pkg-config --exists libffi 2>/dev/null') == 0) {
     chomp($ffi_inc  = `pkg-config --cflags libffi 2>/dev/null`);
@@ -106,7 +121,8 @@ WriteMakefile(
 
     # Include Strada runtime in OBJECT list
     OBJECT       => '$(O_FILES) strada_runtime$(OBJ_EXT)',
-    LIBS         => ["-ldl -lm $ffi_libs"],
+    LIBS         => ["-ldl -lm$pcre_sys $ffi_libs"],
+    ($pcre_lib ? (MYEXTLIB => $pcre_lib) : ()),
 
     # Compiler flags
     CCFLAGS      => "-fPIC$ffi_define",
@@ -136,7 +152,7 @@ sub MY::postamble {
 
 # Build Strada runtime object
 strada_runtime\$(OBJ_EXT): $runtime_src
-\t\$(CC) \$(CCFLAGS) \$(OPTIMIZE) -fPIC -I$runtime_inc -c $runtime_src -o \$@
+\t\$(CC) \$(CCFLAGS) \$(OPTIMIZE) -fPIC $pcre_flags -I$runtime_inc -c $runtime_src -o \$@
 
 MAKE
 }

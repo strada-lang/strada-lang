@@ -42,6 +42,9 @@
 #endif
 
 #define STRADA_LENIENT_READS 1
+#ifndef HAVE_PCRE2
+#error "the Strada runtime needs PCRE2. Link the built runtime: cc prog.c -I<runtime> $(strada --embed-ldflags). Or compile this file with -DHAVE_PCRE2 and the path of pcre2.h"
+#endif
 #include "strada_runtime.h"
 
 /* Portable thread-local qualifier matching STRADA_NO_TLS builds. */
@@ -876,6 +879,26 @@ extern int strada_threading_active;
 /* Forward declaration — used by strada_to_str for tagged ints */
 static int strada_fast_itoa(int64_t val, char *buf);
 
+static int strada_spf_fast_efg(const char *spec_buf, double v, char *dst);
+
+/* snprintf(buf, buflen, "%.15g", nv). On 64-bit ARM through the formatter
+ * sprintf uses, four to five times faster (not tried on other processors, where
+ * that one computes with long doubles). It writes a "." in every locale, so
+ * what it leaves to snprintf does too. For finite numbers. */
+int strada_num_g15(double nv, char *buf, size_t buflen) {
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__TINYC__)
+    if (buflen >= 32) {
+        int n = strada_spf_fast_efg("%.15g", nv, buf);
+        if (n >= 0) return n;
+        n = snprintf(buf, buflen, "%.15g", nv);
+        char *c = strchr(buf, ',');
+        if (c) *c = '.';
+        return n;
+    }
+#endif
+    return snprintf(buf, buflen, "%.15g", nv);
+}
+
 /* Format a double using Perl's stringification conventions:
  *   - +inf  → "Inf"
  *   - -inf  → "-Inf"
@@ -899,7 +922,7 @@ static int strada_format_double(double nv, char *buf, size_t buflen) {
      * from before unsigned integers existed. A double is %.15g, as in
      * Perl: 2**53 as a double is 9.00719925474099e+15; exact integers are
      * INT / UV values and print in full.) */
-    return snprintf(buf, buflen, "%.15g", nv);
+    return strada_num_g15(nv, buf, buflen);
 }
 
 /* Forward declaration — used by strada_to_str / strada_to_str_buf to
@@ -3994,11 +4017,7 @@ static char *to_str_plain(StradaValue *sv) {
             snprintf(buf, sizeof(buf), "FILEHANDLE(%p)", (void*)sv->value.fh);
             return strdup(buf);
         case STRADA_REGEX:
-#ifdef HAVE_PCRE2
             snprintf(buf, sizeof(buf), "REGEX(%p)", (void*)sv->value.pcre2_rx);
-#else
-            snprintf(buf, sizeof(buf), "REGEX(%p)", (void*)sv->value.rx);
-#endif
             return strdup(buf);
         case STRADA_SOCKET:
             snprintf(buf, sizeof(buf), "SOCKET(%d)", sv->value.sock ? sv->value.sock->fd : -1);
@@ -11311,7 +11330,19 @@ static int strada_spf_fast_efg(const char *spec_buf, double v, char *dst) {
     if (a < 1e-290 || a > 1e290) return -1;   /* keep the error analysis honest */
 
     /* decimal exponent estimate + correction */
+#ifdef SPF_SCALE_FMA
+    /* log2(a) from its bits, 0.09 too small at most. Not log10(): numbers
+     * become text through here in every program, and it would make each of them
+     * load the C math library when it starts. */
+    uint64_t abits;
+    memcpy(&abits, &a, sizeof(abits));
+    double lg = ((double)((int)(abits >> 52) - 1023)
+                 + (double)(abits & 0xFFFFFFFFFFFFFULL) * 0x1p-52) * 0.30102999566398120;
+    int e10 = (int)lg;
+    if ((double)e10 > lg) e10--;
+#else
     int e10 = (int)floor(log10(a));
+#endif
 #ifdef SPF_SCALE_FMA
     uint64_t lo = 1, hi, r = 0;
     for (int k = 0; k < mdigits; k++) lo *= 10;                   /* 10^mdigits */
@@ -16279,9 +16310,7 @@ int strada_udp_sendto_sv(StradaValue *sock, StradaValue *data, const char *host,
 /* ===== REGEX FUNCTIONS ===== */
 
 /* Thread-local subject-length override used by regex AND by other
- * length-sensitive code paths (e.g. strada_string_split). Lives outside
- * the HAVE_PCRE2 block so callers in the non-PCRE2 build (e.g. test_runtime
- * compiled without -DHAVE_PCRE2) still resolve. Zero is the "unset"
+ * length-sensitive code paths (e.g. strada_string_split). Zero is the "unset"
  * sentinel — empty strings still fall through to strlen, which returns 0. */
 static STRADA_TLS size_t strada_regex_subject_len = 0;
 static StradaArray* strada_string_split_raw_n(const char *str, const char *delim, size_t delim_len);
@@ -16307,8 +16336,7 @@ static inline StradaValue *strada_regex_new_capture(const char *s, size_t n) {
 }
 
 /* One piece of a split subject: by length (it may hold NUL bytes), keeping
- * the subject's UTF-8 flag. Lives outside HAVE_PCRE2 so both regex split
- * and literal strada_string_split_raw_n share it. */
+ * the subject's UTF-8 flag. */
 static inline StradaValue *split_piece(const char *p, size_t n) {
     return strada_regex_subject_utf8 ? strada_new_str_len_utf8(p, n) : strada_new_str_len(p, n);
 }
@@ -16379,7 +16407,6 @@ static int strada_repl_has_regex_meta(const char *r, size_t rlen) {
     return 0;
 }
 
-#ifdef HAVE_PCRE2
 
 /* ===== PCRE2 IMPLEMENTATION ===== */
 
@@ -18883,1069 +18910,6 @@ StradaArray* strada_regex_capture(const char *str, const char *pattern) {
     return captures;
 }
 
-#else /* POSIX regex fallback */
-
-/* Helper: Convert flag string to POSIX regex cflags */
-static int regex_get_cflags(const char *flags) {
-    int cflags = REG_EXTENDED;
-    if (flags) {
-        if (strchr(flags, 'i')) cflags |= REG_ICASE;
-        if (strchr(flags, 'm')) cflags |= REG_NEWLINE;
-    }
-    return cflags;
-}
-
-/* Helper: Preprocess pattern - converts PCRE shortcuts to POSIX equivalents
- * and handles /s (dotall) and /x (extended) flags.
- *
- * PCRE to POSIX conversions:
- *   \d -> [0-9]           \D -> [^0-9]
- *   \w -> [a-zA-Z0-9_]    \W -> [^a-zA-Z0-9_]
- *   \s -> [ \t\n\r\f\v]   \S -> [^ \t\n\r\f\v]
- */
-static char* regex_preprocess_pattern(const char *pattern, const char *flags) {
-    int need_dotall = flags && (strchr(flags, 's') != NULL);
-    int need_extended = flags && (strchr(flags, 'x') != NULL);
-
-    /* Allocate buffer (worst case: \s becomes 13 chars "[ \t\n\r\f\v]") */
-    size_t len = strlen(pattern);
-    char *result = malloc(len * 15 + 1);
-    char *out = result;
-
-    int escaped = 0;
-    int in_bracket = 0;
-
-    for (const char *p = pattern; *p; p++) {
-        if (escaped) {
-            escaped = 0;
-            /* Convert PCRE character classes to POSIX */
-            switch (*p) {
-                case 'd':
-                    /* Remove the backslash we wrote, replace with POSIX class */
-                    out--;
-                    strcpy(out, "[0-9]");
-                    out += 5;
-                    continue;
-                case 'D':
-                    out--;
-                    strcpy(out, "[^0-9]");
-                    out += 6;
-                    continue;
-                case 'w':
-                    out--;
-                    strcpy(out, "[a-zA-Z0-9_]");
-                    out += 12;
-                    continue;
-                case 'W':
-                    out--;
-                    strcpy(out, "[^a-zA-Z0-9_]");
-                    out += 13;
-                    continue;
-                case 's':
-                    out--;
-                    strcpy(out, "[ \t\n\r\f\v]");
-                    out += 8;  /* 8 bytes: [ space tab newline cr ff vt ] */
-                    continue;
-                case 'S':
-                    out--;
-                    strcpy(out, "[^ \t\n\r\f\v]");
-                    out += 9;  /* 9 bytes: [ ^ space tab newline cr ff vt ] */
-                    continue;
-                case 'n':
-                    out--;
-                    *out++ = '\n';
-                    continue;
-                case 't':
-                    out--;
-                    *out++ = '\t';
-                    continue;
-                case 'r':
-                    out--;
-                    *out++ = '\r';
-                    continue;
-                default:
-                    /* Keep other escapes as-is (backslash already written) */
-                    *out++ = *p;
-                    continue;
-            }
-        }
-
-        if (*p == '\\') {
-            /* Write backslash tentatively - we'll remove it if PCRE shortcut */
-            escaped = 1;
-            *out++ = '\\';
-            continue;
-        }
-
-        if (*p == '[') in_bracket = 1;
-        if (*p == ']') in_bracket = 0;
-
-        /* /s: Replace . with (.|\n) outside brackets */
-        if (need_dotall && *p == '.' && !in_bracket) {
-            strcpy(out, "(.|\n)");
-            out += 5;
-            continue;
-        }
-
-        /* /x: Skip whitespace and # comments outside brackets */
-        if (need_extended && !in_bracket) {
-            if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
-            if (*p == '#') {
-                while (*p && *p != '\n') p++;
-                if (!*p) break;
-                continue;
-            }
-        }
-
-        *out++ = *p;
-    }
-    *out = '\0';
-    return result;
-}
-
-/* ===== REGEX COMPILATION CACHE (POSIX) ===== */
-#define REGEX_CACHE_SIZE 128
-typedef struct {
-    char *pattern;
-    int cflags;
-    regex_t compiled;
-    uint64_t last_used;
-    int valid;
-} RegexCacheEntry;
-
-/* THREAD-LOCAL: a shared cache raced on eviction (one thread frees a
- * compiled pattern while another is mid-match on it). Per-thread caches
- * cost at most REGEX_CACHE_SIZE compiles per thread; worker threads'
- * caches are reclaimed by the OS at thread exit (the atexit sweep only
- * walks the main thread's). */
-static STRADA_TLS RegexCacheEntry regex_cache[REGEX_CACHE_SIZE];
-static STRADA_TLS int regex_cache_count = 0;
-static STRADA_TLS uint64_t regex_cache_counter = 0;
-static STRADA_TLS int regex_cache_initialized = 0;
-
-static void regex_cache_init(void) {
-    memset(regex_cache, 0, sizeof(regex_cache));
-    regex_cache_initialized = 1;
-}
-
-static unsigned int regex_cache_hash_posix(const char *pattern, int cflags) {
-    unsigned int h = 5381;
-    for (const char *p = pattern; *p; p++) {
-        h = ((h << 5) + h) + (unsigned char)*p;
-    }
-    h = ((h << 5) + h) + (unsigned int)cflags;
-    return h;
-}
-
-/* Look up a cached compiled regex. Returns pointer to regex_t on hit, NULL on miss. */
-static regex_t *regex_cache_lookup_posix(const char *pattern, int cflags) {
-    if (!regex_cache_initialized) regex_cache_init();
-    unsigned int h = regex_cache_hash_posix(pattern, cflags) & (REGEX_CACHE_SIZE - 1);
-    RegexCacheEntry *e = &regex_cache[h];
-    if (e->valid && e->cflags == cflags && e->pattern && strcmp(e->pattern, pattern) == 0) {
-        e->last_used = ++regex_cache_counter;
-        return &e->compiled;
-    }
-    return NULL;
-}
-
-/* Insert a compiled regex into the cache. Evicts existing entry at same slot. */
-static regex_t *regex_cache_insert_posix(const char *pattern, int cflags, regex_t *compiled) {
-    if (!regex_cache_initialized) regex_cache_init();
-    unsigned int h = regex_cache_hash_posix(pattern, cflags) & (REGEX_CACHE_SIZE - 1);
-    RegexCacheEntry *e = &regex_cache[h];
-    /* Evict existing entry */
-    if (e->valid) {
-        free(e->pattern);
-        regfree(&e->compiled);
-    } else {
-        regex_cache_count++;
-    }
-    e->pattern = strdup(pattern);
-    e->cflags = cflags;
-    e->compiled = *compiled;
-    e->valid = 1;
-    e->last_used = ++regex_cache_counter;
-    return &e->compiled;
-}
-
-/* Compile regex with caching (POSIX version).
- * Takes the original pattern (before preprocessing) and flags string.
- * Returns pointer to cached regex_t, or NULL on error.
- * The preprocessed pattern is used for compilation but the original is the cache key. */
-static pthread_once_t regex_cleanup_once = PTHREAD_ONCE_INIT;
-static void register_regex_cleanup_atexit(void);
-
-static regex_t *regex_cache_compile_posix(const char *pattern, const char *flags) {
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    int cflags = regex_get_cflags(flags);
-    regex_t *cached = regex_cache_lookup_posix(pattern, cflags);
-    if (cached) return cached;
-
-    char *processed = regex_preprocess_pattern(pattern, flags);
-    regex_t rx;
-    int result = regcomp(&rx, processed, cflags);
-    free(processed);
-    if (result != 0) return NULL;
-
-    return regex_cache_insert_posix(pattern, cflags, &rx);
-}
-
-static void regex_cache_cleanup(void) {
-    for (int i = 0; i < REGEX_CACHE_SIZE; i++) {
-        if (regex_cache[i].valid) {
-            free(regex_cache[i].pattern);
-            regfree(&regex_cache[i].compiled);
-            regex_cache[i].pattern = NULL;
-            regex_cache[i].valid = 0;
-        }
-    }
-    regex_cache_count = 0;
-}
-
-StradaValue* strada_regex_compile(const char *pattern, const char *flags) {
-    regex_t *rx = malloc(sizeof(regex_t));
-    int cflags = regex_get_cflags(flags);
-    char *processed = regex_preprocess_pattern(pattern, flags);
-
-    int result = regcomp(rx, processed, cflags);
-    free(processed);
-    if (result != 0) {
-        free(rx);
-        return strada_new_undef();
-    }
-
-    StradaValue *sv = strada_value_alloc();
-    sv->type = STRADA_REGEX;
-    sv->refcount = 1;
-    sv->value.rx = rx;
-
-    return sv;
-}
-
-/* qr// without PCRE2: POSIX regular expressions have no inline flags and
- * no (?^...) group, so the object's text is the pattern itself and a flag
- * is an error. */
-char *strada_qr_text(const char *pat, size_t pat_len, const char *flags, int utf8,
-                     size_t *out_len, char *err, size_t errsz) {
-    (void)utf8;
-    if (flags && flags[0]) {
-        if (err && errsz) snprintf(err, errsz, "qr// flags need a runtime built with PCRE2");
-        return NULL;
-    }
-    char *text = malloc(pat_len + 1);
-    if (!text) {
-        if (err && errsz) snprintf(err, errsz, "Out of memory in qr//");
-        return NULL;
-    }
-    if (pat_len) memcpy(text, pat, pat_len);
-    text[pat_len] = '\0';
-    regex_t rx;
-    char *processed = regex_preprocess_pattern(text, "");
-    int rc = regcomp(&rx, processed, regex_get_cflags(""));
-    free(processed);
-    if (rc != 0) {
-        if (err && errsz) snprintf(err, errsz, "Invalid regular expression in qr//: /%.200s/", text);
-        free(text);
-        return NULL;
-    }
-    regfree(&rx);
-    if (out_len) *out_len = pat_len;
-    return text;
-}
-
-/* qr/PATTERN/FLAGS: a string holding "(?^FLAGS:PATTERN)" blessed into
- * Regexp. It is an ordinary string everywhere a pattern or a string is
- * wanted (matching, interpolation into another pattern, split, eq), and
- * ref() says "Regexp". Throws when the pattern does not compile. */
-StradaValue *strada_qr_new(StradaValue *pattern, StradaValue *flags) {
-    if (pattern && !STRADA_IS_TAGGED_INT(pattern) && pattern->type != STRADA_STR) {
-        /* its text first: a handler that throws leaves nothing behind */
-        StradaValue *ps = strada_to_str_sv(pattern);
-        strada_cleanup_push(ps);
-        StradaValue *r = strada_qr_new(ps, flags);
-        strada_cleanup_pop_decref(ps);
-        return r;
-    }
-    char *fl = flags ? strada_to_str(flags) : NULL;
-    const char *pat = "";
-    size_t pat_len = 0;
-    char *pat_owned = NULL;
-    int utf8 = 0;
-    if (pattern && !STRADA_IS_TAGGED_INT(pattern) && pattern->type == STRADA_STR && pattern->value.pv
-        && !(pattern->meta && pattern->meta->blessed_package && strada_overload_stringify_hook)) {
-        pat = pattern->value.pv;
-        pat_len = STRADA_STR_BYTELEN(pattern);
-        utf8 = STRADA_STR_IS_UTF8(pattern) ? 1 : 0;
-    } else if (pattern) {
-        pat_owned = strada_to_str(pattern);
-        pat = pat_owned ? pat_owned : "";
-        pat_len = strlen(pat);
-    }
-    char err[400];
-    size_t len = 0;
-    err[0] = 0;
-    char *text = strada_qr_text(pat, pat_len, fl ? fl : "", utf8, &len, err, sizeof(err));
-    free(pat_owned);
-    free(fl);
-    if (!text) {
-        strada_die("%s", err);
-        return strada_new_undef();
-    }
-    StradaValue *sv = strada_new_str_len(text, len);
-    free(text);
-    if (utf8) STRADA_SET_UTF8_FLAG(sv);
-    return strada_bless(sv, "Regexp");
-}
-
-int strada_regex_match(const char *str, const char *pattern) {
-    regex_t *rx = regex_cache_compile_posix(pattern, NULL);
-    if (!rx) return 0;
-
-    int result = regexec(rx, str, 0, NULL, 0);
-    /* rx is owned by the cache — do NOT free */
-
-    return (result == 0) ? 1 : 0;
-}
-
-/* Global storage for last regex captures */
-#undef last_regex_captures
-#undef last_prematch_sv
-#undef last_postmatch_sv
-#undef last_match_starts
-#undef last_match_ends
-static STRADA_TLS StradaValue *last_regex_captures = NULL;
-static STRADA_TLS StradaValue *last_prematch_sv = NULL;
-static STRADA_TLS StradaValue *last_postmatch_sv = NULL;
-static STRADA_TLS StradaValue *last_match_starts = NULL;
-static STRADA_TLS StradaValue *last_match_ends = NULL;
-
-/* Per-thread regex state cleanup (see the PCRE2 twin). */
-static void strada_regex_thread_cleanup(void) {
-    if (last_regex_captures) { strada_decref(last_regex_captures); last_regex_captures = NULL; }
-    if (last_prematch_sv)    { strada_decref(last_prematch_sv);    last_prematch_sv = NULL; }
-    if (last_postmatch_sv)   { strada_decref(last_postmatch_sv);   last_postmatch_sv = NULL; }
-    if (last_match_starts)   { strada_decref(last_match_starts);   last_match_starts = NULL; }
-    if (last_match_ends)     { strada_decref(last_match_ends);     last_match_ends = NULL; }
-    regex_cache_cleanup();
-}
-
-static void regex_cleanup_atexit(void) {
-    strada_regex_thread_cleanup();
-}
-
-static void register_regex_cleanup_atexit(void) {
-    atexit(regex_cleanup_atexit);
-}
-
-static void posix_clear_match_vars(void) {
-    if (last_regex_captures) { strada_decref(last_regex_captures); last_regex_captures = NULL; }
-    if (last_prematch_sv)    { strada_decref(last_prematch_sv);    last_prematch_sv = NULL; }
-    if (last_postmatch_sv)   { strada_decref(last_postmatch_sv);   last_postmatch_sv = NULL; }
-    if (last_match_starts)   { strada_decref(last_match_starts);   last_match_starts = NULL; }
-    if (last_match_ends)     { strada_decref(last_match_ends);     last_match_ends = NULL; }
-}
-
-static void posix_record_match(const char *str, size_t base_off, size_t subject_len,
-                               regmatch_t *matches, size_t nmatch) {
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    posix_clear_match_vars();
-
-    size_t mstart = base_off + (size_t)matches[0].rm_so;
-    size_t mend   = base_off + (size_t)matches[0].rm_eo;
-    if (mstart > subject_len) mstart = subject_len;
-    if (mend > subject_len)   mend = subject_len;
-
-    last_prematch_sv  = strada_regex_new_capture(str, mstart);
-    last_postmatch_sv = strada_regex_new_capture(str + mend, subject_len - mend);
-
-    StradaArray *captures = strada_array_new();
-    StradaArray *starts   = strada_array_new();
-    StradaArray *ends     = strada_array_new();
-
-    for (size_t i = 0; i < nmatch; i++) {
-        if (matches[i].rm_so != -1) {
-            size_t s = base_off + (size_t)matches[i].rm_so;
-            size_t e = base_off + (size_t)matches[i].rm_eo;
-            if (s > subject_len) s = subject_len;
-            if (e > subject_len) e = subject_len;
-            size_t len = (e >= s) ? (e - s) : 0;
-            strada_array_push_take(captures, strada_regex_new_capture(str + s, len));
-            if (strada_regex_subject_utf8) {
-                size_t cs = utf8_walk_byte_to_char((const unsigned char *)str, 0, 0, s);
-                size_t ce = utf8_walk_byte_to_char((const unsigned char *)str, s, cs, e);
-                strada_array_push_take(starts, strada_new_int((int64_t)cs));
-                strada_array_push_take(ends, strada_new_int((int64_t)ce));
-            } else {
-                strada_array_push_take(starts, strada_new_int((int64_t)s));
-                strada_array_push_take(ends, strada_new_int((int64_t)e));
-            }
-        } else {
-            strada_array_push_take(captures, strada_new_undef());
-            strada_array_push_take(starts, strada_new_undef());
-            strada_array_push_take(ends, strada_new_undef());
-        }
-    }
-
-    StradaValue *cap_sv = strada_value_alloc();
-    cap_sv->type = STRADA_ARRAY;
-    cap_sv->refcount = 1;
-    cap_sv->value.av = captures;
-    last_regex_captures = cap_sv;
-
-    StradaValue *st_sv = strada_value_alloc();
-    st_sv->type = STRADA_ARRAY;
-    st_sv->refcount = 1;
-    st_sv->value.av = starts;
-    last_match_starts = st_sv;
-
-    StradaValue *en_sv = strada_value_alloc();
-    en_sv->type = STRADA_ARRAY;
-    en_sv->refcount = 1;
-    en_sv->value.av = ends;
-    last_match_ends = en_sv;
-}
-
-StradaValue* strada_prematch(void) {
-    if (last_prematch_sv) { strada_incref(last_prematch_sv); return last_prematch_sv; }
-    return strada_new_str("");
-}
-
-StradaValue* strada_postmatch(void) {
-    if (last_postmatch_sv) { strada_incref(last_postmatch_sv); return last_postmatch_sv; }
-    return strada_new_str("");
-}
-
-StradaValue* strada_match_starts(void) {
-    if (last_match_starts) return strada_array_copy(last_match_starts);
-    return strada_new_array();
-}
-
-StradaValue* strada_match_ends(void) {
-    if (last_match_ends) return strada_array_copy(last_match_ends);
-    return strada_new_array();
-}
-
-int strada_regex_match_with_capture_psv(const char *str, StradaValue *pat_sv, const char *pattern) {
-    (void)pat_sv;
-    return strada_regex_match_with_capture(str, pattern, NULL);
-}
-
-int strada_regex_match_with_capture(const char *str, const char *pattern, const char *flags) {
-    (void)regex_get_cflags(flags);
-    regex_t *rx = regex_cache_compile_posix(pattern, flags);
-
-    if (!rx) {
-        posix_clear_match_vars();
-        return 0;
-    }
-
-    size_t subject_len = strada_regex_subject_length(str);
-    size_t nmatch = rx->re_nsub + 1;
-    regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
-
-    int matched = (regexec(rx, str, nmatch, matches, 0) == 0);
-    if (matched) {
-        posix_record_match(str, 0, subject_len, matches, nmatch);
-    } else {
-        pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-        posix_clear_match_vars();
-        last_regex_captures = strada_new_array();
-    }
-
-    free(matches);
-    /* rx is owned by the cache — do NOT free */
-
-    return matched;
-}
-
-int strada_regex_match_global(const char *str, const char *pattern, const char *flags, size_t *pos) {
-    if (!str || !pattern || !pos) return 0;
-    regex_t *rx = regex_cache_compile_posix(pattern, flags);
-    if (!rx) return 0;
-
-    size_t subject_len = strada_regex_subject_length(str);
-    if (*pos > subject_len) return 0;
-
-    size_t nmatch = rx->re_nsub + 1;
-    regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
-    int eflags = (*pos > 0) ? REG_NOTBOL : 0;
-    int matched = (regexec(rx, str + *pos, nmatch, matches, eflags) == 0);
-    if (matched) {
-        size_t base_off = *pos;
-        size_t mstart = base_off + (size_t)matches[0].rm_so;
-        size_t mend   = base_off + (size_t)matches[0].rm_eo;
-        if (mstart == mend) {
-            *pos = regex_advance_utf8_char(str, mend, subject_len);
-        } else {
-            *pos = mend;
-        }
-        posix_record_match(str, base_off, subject_len, matches, nmatch);
-    }
-
-    free(matches);
-    return matched ? 1 : 0;
-}
-
-StradaValue* strada_last_paren_match(void) {
-    if (last_regex_captures && last_regex_captures->type == STRADA_ARRAY) {
-        StradaArray *arr = last_regex_captures->value.av;
-        if (arr && arr->size > 1) {
-            for (int i = (int)arr->size - 1; i >= 1; i--) {
-                StradaValue *v = arr->elements[arr->head + i];
-                if (v && (STRADA_IS_TAGGED_INT(v) || v->type != STRADA_UNDEF)) {
-                    strada_incref(v);
-                    return v;
-                }
-            }
-        }
-    }
-    return strada_new_undef();
-}
-
-StradaValue* strada_captures(void) {
-    if (last_regex_captures) {
-        return strada_array_copy(last_regex_captures);
-    }
-    /* Return empty array if no captures */
-    return strada_new_array();
-}
-
-StradaValue* strada_capture_var(int n) {
-    if (last_regex_captures && last_regex_captures->type == STRADA_ARRAY) {
-        StradaArray *arr = last_regex_captures->value.av;
-        if (arr && n >= 0 && (size_t)n < arr->size) {
-            StradaValue *el = arr->elements[arr->head + n];
-            if (!el) return strada_new_undef();
-            strada_incref(el);
-            return el;
-        }
-    }
-    return strada_new_undef();
-}
-
-/* POSIX fallback: same semantics as PCRE2 path. */
-StradaValue* strada_regex_match_list(const char *str, const char *pattern, const char *flags) {
-    int matched = strada_regex_match_with_capture(str, pattern, flags);
-    StradaValue *out = strada_new_array();
-    if (!matched) return out;
-    if (last_regex_captures && last_regex_captures->type == STRADA_ARRAY) {
-        StradaArray *src = last_regex_captures->value.av;
-        StradaArray *dst = out->value.av;
-        if (src && src->size > 1) {
-            for (size_t i = 1; i < src->size; i++) {
-                StradaValue *v = src->elements[src->head + i];
-                if (v) strada_incref(v);
-                strada_array_push_take(dst, v ? v : strada_new_undef());
-            }
-            return out;
-        }
-    }
-    strada_array_push_take(out->value.av, strada_new_int(1));
-    return out;
-}
-
-StradaValue* strada_regex_match_all(const char *str, const char *pattern) {
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    StradaArray *matches = strada_array_new();
-
-    regex_t *rx = regex_cache_compile_posix(pattern, NULL);
-    if (!rx) {
-        StradaValue *sv = strada_value_alloc();
-        sv->type = STRADA_ARRAY;
-        sv->refcount = 1;
-        sv->value.av = matches;
-        return sv;
-    }
-
-    const char *p = str;
-    regmatch_t match;
-
-    while (regexec(rx, p, 1, &match, 0) == 0) {
-        size_t len = (size_t)(match.rm_eo - match.rm_so);
-        strada_array_push_take(matches, strada_regex_new_capture(p + match.rm_so, len));
-
-        p += match.rm_eo;
-        if (match.rm_eo == 0) break; // Prevent infinite loop on empty matches
-    }
-
-    /* rx is owned by the cache — do NOT free */
-
-    StradaValue *sv = strada_value_alloc();
-    sv->type = STRADA_ARRAY;
-    sv->refcount = 1;
-    sv->value.av = matches;
-    return sv;
-}
-
-static char* strada_posix_dup_bytes(const char *src, size_t len) {
-    char *copy = malloc(len + 1);
-    if (!copy) return strdup("");
-    if (len > 0 && src) memcpy(copy, src, len);
-    copy[len] = '\0';
-    return copy;
-}
-
-static int strada_posix_regex_replace_impl(const char *str, size_t str_len, const char *pattern,
-                                           const char *replacement, size_t repl_len,
-                                           const char *flags, int global,
-                                           char **result_out, size_t *out_len_out) {
-    if (!str) { str = ""; str_len = 0; }
-    if (!replacement) { replacement = ""; repl_len = 0; }
-    regex_t *rx = regex_cache_compile_posix(pattern, flags);
-    if (!rx) {
-        *result_out = strada_posix_dup_bytes(str, str_len);
-        if (out_len_out) *out_len_out = str_len;
-        return 0;
-    }
-
-    size_t cap = (str_len > SIZE_MAX / 2 - 1) ? str_len + 1 : str_len * 2 + 1;
-    if (cap < repl_len + 1) {
-        cap = (repl_len <= SIZE_MAX - 1) ? repl_len + 1 : SIZE_MAX;
-    }
-    char *result = malloc(cap);
-    if (!result) {
-        *result_out = strada_posix_dup_bytes(str, str_len);
-        if (out_len_out) *out_len_out = str_len;
-        return 0;
-    }
-    size_t result_len = 0;
-    int count = 0;
-    const char *p = str;
-    const char *end = str + str_len;
-    regmatch_t match;
-
-    while (p <= end && regexec(rx, p, 1, &match, (p > str) ? REG_NOTBOL : 0) == 0) {
-        size_t before = (size_t)match.rm_so;
-        size_t m_eo = (size_t)match.rm_eo;
-        if (p + m_eo > end) break;
-        const char *tail = p + m_eo;
-        size_t tail_len = (size_t)(end - tail);
-        if (result_len > SIZE_MAX - before ||
-            result_len + before > SIZE_MAX - repl_len ||
-            result_len + before + repl_len > SIZE_MAX - tail_len ||
-            result_len + before + repl_len + tail_len > SIZE_MAX - 1) {
-            free(result);
-            *result_out = strada_posix_dup_bytes(str, str_len);
-            if (out_len_out) *out_len_out = str_len;
-            return 0;
-        }
-        size_t needed = result_len + before + repl_len + tail_len + 1;
-        if (needed > cap) {
-            size_t new_cap = cap;
-            while (new_cap < needed) {
-                if (new_cap > SIZE_MAX / 2) { new_cap = needed; break; }
-                new_cap *= 2;
-            }
-            char *nr = realloc(result, new_cap);
-            if (!nr) {
-                free(result);
-                *result_out = strada_posix_dup_bytes(str, str_len);
-                if (out_len_out) *out_len_out = str_len;
-                return 0;
-            }
-            result = nr;
-            cap = new_cap;
-        }
-        if (before > 0) { memcpy(result + result_len, p, before); result_len += before; }
-        if (repl_len > 0) { memcpy(result + result_len, replacement, repl_len); result_len += repl_len; }
-        count++;
-        p = tail;
-        if (!global || match.rm_eo == 0) break;
-    }
-
-    size_t tail_len = (p <= end) ? (size_t)(end - p) : 0;
-    if (result_len > SIZE_MAX - tail_len - 1) {
-        free(result);
-        *result_out = strada_posix_dup_bytes(str, str_len);
-        if (out_len_out) *out_len_out = str_len;
-        return 0;
-    }
-    if (result_len + tail_len + 1 > cap) {
-        char *nr = realloc(result, result_len + tail_len + 1);
-        if (!nr) {
-            free(result);
-            *result_out = strada_posix_dup_bytes(str, str_len);
-            if (out_len_out) *out_len_out = str_len;
-            return 0;
-        }
-        result = nr;
-    }
-    if (tail_len > 0) {
-        memcpy(result + result_len, p, tail_len);
-        result_len += tail_len;
-    }
-    result[result_len] = '\0';
-    *result_out = result;
-    if (out_len_out) *out_len_out = result_len;
-    return count;
-}
-
-char* strada_regex_replace(const char *str, const char *pattern, const char *replacement, const char *flags) {
-    char *out = NULL;
-    size_t out_len = 0;
-    strada_posix_regex_replace_impl(str, str ? strlen(str) : 0, pattern,
-                                    replacement, replacement ? strlen(replacement) : 0,
-                                    flags, 0, &out, &out_len);
-    return out;
-}
-
-char* strada_regex_replace_all(const char *str, const char *pattern, const char *replacement, const char *flags) {
-    char *out = NULL;
-    size_t out_len = 0;
-    strada_posix_regex_replace_impl(str, str ? strlen(str) : 0, pattern,
-                                    replacement, replacement ? strlen(replacement) : 0,
-                                    flags, 1, &out, &out_len);
-    return out;
-}
-
-/* strada_regex_replace_capture: POSIX fallback — substitute AND set captures, return match count */
-static int strada_regex_replace_capture_impl(const char *str, size_t subject_length,
-                                             const char *pattern, const char *replacement, size_t repl_len,
-                                             const char *flags, int global,
-                                             char **result_out, size_t *out_len) {
-    regex_t *rx = regex_cache_compile_posix(pattern, flags);
-    if (!rx) {
-        *result_out = strada_posix_dup_bytes(str ? str : "", subject_length);
-        if (out_len) *out_len = subject_length;
-        return 0;
-    }
-
-    /* Match with captures to set $1, $2, etc. */
-    size_t nmatch = rx->re_nsub + 1;
-    regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
-    int matched = matches && (regexec(rx, str ? str : "", nmatch, matches, 0) == 0);
-
-    /* Build captures array */
-    StradaArray *captures = strada_array_new();
-    if (matched) {
-        for (size_t i = 0; i < nmatch; i++) {
-            if (matches[i].rm_so != -1) {
-                size_t len = (size_t)(matches[i].rm_eo - matches[i].rm_so);
-                strada_array_push_take(captures, strada_regex_new_capture(str + matches[i].rm_so, len));
-            } else {
-                strada_array_push_take(captures, strada_new_undef());
-            }
-        }
-    }
-    free(matches);
-
-    /* Store captures */
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    if (last_regex_captures) strada_decref(last_regex_captures);
-    StradaValue *sv = strada_value_alloc();
-    sv->type = STRADA_ARRAY;
-    sv->refcount = 1;
-    sv->value.av = captures;
-    last_regex_captures = sv;
-
-    if (!matched) {
-        *result_out = strada_posix_dup_bytes(str ? str : "", subject_length);
-        if (out_len) *out_len = subject_length;
-        return 0;
-    }
-
-    return strada_posix_regex_replace_impl(str, subject_length, pattern, replacement, repl_len,
-                                           flags, global, result_out, out_len);
-}
-
-int strada_regex_replace_capture(const char *str, const char *pattern, const char *replacement,
-                                  const char *flags, int global, char **result_out) {
-    size_t slen = str ? strlen(str) : 0;
-    size_t rlen = replacement ? strlen(replacement) : 0;
-    return strada_regex_replace_capture_impl(str, slen, pattern, replacement, rlen,
-                                             flags, global, result_out, NULL);
-}
-
-int strada_regex_replace_capture_len(const char *str, size_t subject_length, int is_utf8,
-                                      const char *pattern, const char *replacement,
-                                      const char *flags, int global,
-                                      char **result_out, size_t *out_len) {
-    (void)is_utf8;
-    size_t rlen = replacement ? strlen(replacement) : 0;
-    return strada_regex_replace_capture_impl(str, subject_length, pattern, replacement, rlen,
-                                             flags, global, result_out, out_len);
-}
-
-int strada_regex_replace_capture_len2(const char *str, size_t subject_length, int is_utf8,
-                                       const char *pattern, size_t pat_len,
-                                       const char *replacement, size_t repl_len,
-                                       const char *flags, int global,
-                                       char **result_out, size_t *out_len) {
-    (void)is_utf8; (void)pat_len;
-    return strada_regex_replace_capture_impl(str, subject_length, pattern, replacement, repl_len,
-                                             flags, global, result_out, out_len);
-}
-
-StradaValue* strada_regex_replace_sv(StradaValue *str_sv, StradaValue *pat_sv,
-                                     StradaValue *repl_sv, const char *flags, int global) {
-    StradaValue *s_sv = strada_to_str_sv(str_sv);
-    strada_cleanup_push(s_sv);
-    StradaValue *p_sv = strada_to_str_sv(pat_sv);
-    strada_cleanup_push(p_sv);
-    StradaValue *r_sv = strada_to_str_sv(repl_sv);
-    const char *s = (s_sv && !STRADA_IS_TAGGED_INT(s_sv) && s_sv->value.pv) ? s_sv->value.pv : "";
-    size_t slen = (s_sv && !STRADA_IS_TAGGED_INT(s_sv) && s_sv->type == STRADA_STR && s_sv->value.pv) ? STRADA_STR_BYTELEN(s_sv) : strlen(s);
-    int s_utf8 = (s_sv && !STRADA_IS_TAGGED_INT(s_sv) && s_sv->type == STRADA_STR && STRADA_STR_IS_UTF8(s_sv)) ? 1 : 0;
-    const char *p = (p_sv && !STRADA_IS_TAGGED_INT(p_sv) && p_sv->value.pv) ? p_sv->value.pv : "";
-    size_t plen = (p_sv && !STRADA_IS_TAGGED_INT(p_sv) && p_sv->type == STRADA_STR && p_sv->value.pv) ? STRADA_STR_BYTELEN(p_sv) : strlen(p);
-    if (plen == 0 && p[0] != '\0') plen = strlen(p);
-    const char *r = (r_sv && !STRADA_IS_TAGGED_INT(r_sv) && r_sv->value.pv) ? r_sv->value.pv : "";
-    size_t rlen = (r_sv && !STRADA_IS_TAGGED_INT(r_sv) && r_sv->type == STRADA_STR && r_sv->value.pv) ? STRADA_STR_BYTELEN(r_sv) : strlen(r);
-    if (rlen == 0 && r[0] != '\0') rlen = strlen(r);
-    if (plen > 0 && (!flags || flags[0] == '\0') &&
-        !strada_pattern_has_regex_meta(p, plen) &&
-        !strada_repl_has_regex_meta(r, rlen)) {
-        StradaValue *res = strada_replace_sv(s_sv, p_sv, r_sv, global);
-        strada_decref(r_sv);
-        strada_cleanup_pop_decref(p_sv);
-        strada_cleanup_pop_decref(s_sv);
-        return res;
-    }
-    int r_utf8 = (r_sv && !STRADA_IS_TAGGED_INT(r_sv) && r_sv->type == STRADA_STR && STRADA_STR_IS_UTF8(r_sv)) ? 1 : 0;
-    char *out = NULL;
-    size_t out_len = 0;
-    strada_posix_regex_replace_impl(s, slen, p, r, rlen, flags, global, &out, &out_len);
-    StradaValue *res = strada_new_str_len_utf8_flag(out ? out : "", out ? out_len : slen, s_utf8 || r_utf8);
-    free(out);
-    strada_decref(r_sv);
-    strada_cleanup_pop_decref(p_sv);
-    strada_cleanup_pop_decref(s_sv);
-    return res;
-}
-
-/* POSIX fallback versions of /e support functions */
-StradaValue* strada_regex_find_all(const char *str, const char *pattern, const char *flags, int global) {
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    StradaValue *result = strada_new_array();
-    if (!str || !pattern) return result;
-
-    regex_t *rx = regex_cache_compile_posix(pattern, flags);
-    if (!rx) return result;
-
-    regmatch_t matches[10];
-    size_t offset = 0;
-    size_t len = strlen(str);
-
-    while (offset <= len) {
-        int rc = regexec(rx, str + offset, 10, matches, (offset > 0) ? REG_NOTBOL : 0);
-        if (rc != 0) break;
-
-        StradaValue *match = strada_new_array();
-        StradaValue *__tmp;
-        /* [0] = start offset, [1] = end offset (absolute) */
-        __tmp = strada_new_int((int64_t)(offset + matches[0].rm_so));
-        strada_array_push(match->value.av, __tmp);
-        strada_decref(__tmp);
-        __tmp = strada_new_int((int64_t)(offset + matches[0].rm_eo));
-        strada_array_push(match->value.av, __tmp);
-        strada_decref(__tmp);
-
-        /* [2..] = full match and capture groups */
-        for (int i = 0; i < 10 && matches[i].rm_so != -1; i++) {
-            size_t mlen = (size_t)(matches[i].rm_eo - matches[i].rm_so);
-            __tmp = strada_regex_new_capture(str + offset + matches[i].rm_so, mlen);
-            strada_array_push_take(match->value.av, __tmp);
-        }
-
-        strada_array_push(result->value.av, match);
-        strada_decref(match);  /* push increfs; release our ref */
-
-        offset += matches[0].rm_eo;
-        if (matches[0].rm_so == matches[0].rm_eo) offset++;
-        if (!global) break;
-    }
-
-    /* rx is owned by the cache — do NOT free */
-    return result;
-}
-
-void strada_set_captures_sv(StradaValue *match) {
-    pthread_once(&regex_cleanup_once, register_regex_cleanup_atexit);
-    if (!match || STRADA_IS_TAGGED_INT(match) || match->type != STRADA_ARRAY || !match->value.av) return;
-    StradaArray *marr = match->value.av;
-    if (marr->size < 3) return;
-    if (last_regex_captures) {
-        strada_decref(last_regex_captures);
-    }
-    last_regex_captures = strada_new_array();
-    for (size_t i = 2; i < marr->size; i++) {
-        strada_array_push(last_regex_captures->value.av, marr->elements[marr->head + i]);
-    }
-}
-
-StradaValue* strada_regex_build_result(const char *src, StradaValue *matches, StradaValue *replacements) {
-    size_t src_len = src ? strada_regex_subject_length(src) : 0;
-    if (!src || !matches || STRADA_IS_TAGGED_INT(matches) || matches->type != STRADA_ARRAY || !matches->value.av
-        || !replacements || STRADA_IS_TAGGED_INT(replacements) || replacements->type != STRADA_ARRAY || !replacements->value.av) {
-        return strada_regex_new_capture(src ? src : "", src_len);
-    }
-    StradaArray *marr = matches->value.av;
-    StradaArray *rarr = replacements->value.av;
-    if (marr->size == 0) return strada_regex_new_capture(src, src_len);
-
-    size_t buf_cap = src_len * 2 + 256;
-    char *buf = sr_xmalloc(buf_cap);
-    StradaValue *buf_guard = strada_cstruct_guard(buf);
-    strada_cleanup_push(buf_guard);
-    size_t bpos = 0;
-    size_t offset = 0;
-    int any_repl_utf8 = 0;
-
-    for (size_t i = 0; i < marr->size && i < rarr->size; i++) {
-        StradaValue *m = marr->elements[marr->head + i];
-        if (!m || STRADA_IS_TAGGED_INT(m) || m->type != STRADA_ARRAY || !m->value.av || m->value.av->size < 2) continue;
-        int64_t mstart = strada_to_int(m->value.av->elements[m->value.av->head + 0]);
-        int64_t mend = strada_to_int(m->value.av->elements[m->value.av->head + 1]);
-        if (mstart < (int64_t)offset || mend < mstart || (size_t)mend > src_len) continue;
-
-        size_t pre_len = (size_t)(mstart - (int64_t)offset);
-        if (bpos + pre_len + 1 >= buf_cap) {
-            buf_cap = (bpos + pre_len) * 2 + 256;
-            buf = sr_xrealloc(buf, buf_cap);
-            buf_guard->value.ptr = buf;
-        }
-        memcpy(buf + bpos, src + offset, pre_len);
-        bpos += pre_len;
-
-        StradaValue *rsv = rarr->elements[rarr->head + i];
-        char _rtb[256];
-        size_t rlen = 0;
-        char *repl_owned = NULL;
-        int ru8 = 0;
-        const char *repl = rsv ? strada_sv_raw_bytes_flags(rsv, _rtb, sizeof(_rtb), &rlen, &repl_owned, &ru8) : "";
-        if (!repl) { repl = ""; rlen = 0; }
-        if (ru8) any_repl_utf8 = 1;
-        if (bpos + rlen + 1 >= buf_cap) {
-            buf_cap = (bpos + rlen) * 2 + 256;
-            buf = sr_xrealloc(buf, buf_cap);
-            buf_guard->value.ptr = buf;
-        }
-        memcpy(buf + bpos, repl, rlen);
-        bpos += rlen;
-        free(repl_owned);
-
-        offset = mend;
-    }
-
-    size_t rem = (src_len >= offset) ? src_len - offset : 0;
-    if (bpos + rem + 1 >= buf_cap) {
-        buf_cap = (bpos + rem) * 2 + 256;
-        buf = sr_xrealloc(buf, buf_cap);
-        buf_guard->value.ptr = buf;
-    }
-    memcpy(buf + bpos, src + offset, rem);
-    bpos += rem;
-    buf[bpos] = '\0';
-
-    StradaValue *res = (strada_regex_subject_utf8 || any_repl_utf8)
-        ? strada_new_str_len_utf8(buf, bpos)
-        : strada_new_str_len(buf, bpos);
-    buf_guard->value.ptr = NULL;
-    strada_cleanup_pop_decref(buf_guard);
-    free(buf);
-    return res;
-}
-
-static StradaArray* strada_regex_split_raw(const char *str, const char *pattern) {
-    StradaArray *parts = strada_array_new();
-    size_t subject_length = strada_regex_subject_length(str);
-
-    regex_t *rx = regex_cache_compile_posix(pattern, NULL);
-    if (!rx) {
-        strada_array_push_take(parts, split_piece(str, subject_length));
-        return parts;
-    }
-
-    const char *p = str;
-    const char *end = str + subject_length;
-    regmatch_t match;
-
-    while (p < end && regexec(rx, p, 1, &match, 0) == 0) {
-        strada_array_push_take(parts, split_piece(p, (size_t)match.rm_so));
-
-        p += match.rm_eo;
-        if (match.rm_eo == 0) break;
-    }
-
-    // Add remaining part
-    if (p < end) {
-        strada_array_push_take(parts, split_piece(p, (size_t)(end - p)));
-    }
-
-    /* rx is owned by the cache — do NOT free */
-    return parts;
-}
-
-static StradaArray* strada_regex_split_limit_raw(const char *str, const char *pattern, int limit) {
-    if (limit <= 0) return strada_regex_split_raw(str, pattern);
-    StradaArray *parts = strada_array_new();
-    size_t subject_length = strada_regex_subject_length(str);
-    if (limit == 1) {
-        strada_array_push_take(parts, split_piece(str, subject_length));
-        return parts;
-    }
-    regex_t *rx = regex_cache_compile_posix(pattern, NULL);
-    if (!rx) {
-        strada_array_push_take(parts, split_piece(str, subject_length));
-        return parts;
-    }
-    const char *p = str;
-    const char *end = str + subject_length;
-    regmatch_t match;
-    int produced = 0;
-    while (produced < limit - 1 && p < end && regexec(rx, p, 1, &match, 0) == 0) {
-        strada_array_push_take(parts, split_piece(p, (size_t)match.rm_so));
-        produced++;
-        p += match.rm_eo;
-        if (match.rm_eo == 0) break;
-    }
-    strada_array_push_take(parts, split_piece(p, (size_t)(end - p)));
-    return parts;
-}
-
-StradaArray* strada_regex_capture(const char *str, const char *pattern) {
-    StradaArray *captures = strada_array_new();
-
-    regex_t *rx = regex_cache_compile_posix(pattern, NULL);
-    if (!rx) return captures;
-
-    size_t nmatch = rx->re_nsub + 1;
-    regmatch_t *matches = malloc(sizeof(regmatch_t) * nmatch);
-
-    if (regexec(rx, str, nmatch, matches, 0) == 0) {
-        for (size_t i = 0; i < nmatch; i++) {
-            if (matches[i].rm_so != -1) {
-                size_t len = (size_t)(matches[i].rm_eo - matches[i].rm_so);
-                strada_array_push_take(captures, strada_regex_new_capture(str + matches[i].rm_so, len));
-            } else {
-                strada_array_push_take(captures, strada_new_undef());
-            }
-        }
-    }
-
-    free(matches);
-    /* rx is owned by the cache — do NOT free */
-
-    return captures;
-}
-
-StradaValue* strada_named_captures(void) {
-    /* POSIX regex doesn't support named captures - return empty hash */
-    return strada_new_hash();
-}
-
-static void strada_subst_record_literal(const char *src, size_t src_len, int utf8,
-                                        size_t off, size_t flen, int share) {
-    (void)src; (void)src_len; (void)utf8; (void)off; (void)flen; (void)share;
-}
-/* no match state without PCRE2: only the levels are counted */
-typedef struct { int depth; } PmCtx;
-static void pm_ctx_swap(PmCtx *in, PmCtx *out) { out->depth = strada_pm_depth; strada_pm_depth = in->depth; in->depth = 0; }
-static void pm_ctx_drop(PmCtx *c) { c->depth = 0; }
-void strada_pm_pop_to(int depth) { (void)depth; }
-StradaValue *strada_pass_captures(void) { return strada_new_int(0); }
-#endif /* HAVE_PCRE2 */
 
 /* String split - literal string delimiter (no regex) */
 static StradaArray* strada_string_split_raw_n(const char *str, const char *delim, size_t delim_len) {
@@ -20435,17 +19399,10 @@ void strada_free_value(StradaValue *sv) {
             }
             break;
         case STRADA_REGEX:
-#ifdef HAVE_PCRE2
             if (sv->value.pcre2_rx && strada_pcre2_code_free_fn
                 && shared_handle_release(sv->value.pcre2_rx)) {
                 strada_pcre2_code_free_fn(sv->value.pcre2_rx);
             }
-#else
-            if (sv->value.rx && shared_handle_release(sv->value.rx)) {
-                regfree(sv->value.rx);
-                free(sv->value.rx);
-            }
-#endif
             break;
         case STRADA_SOCKET:
             if (sv->value.sock && shared_handle_release(sv->value.sock)) {
@@ -21227,21 +20184,11 @@ static void cc_free_shell(StradaValue *sv) {
             }
             break;
         case STRADA_REGEX:
-#ifdef HAVE_PCRE2
             if (sv->value.pcre2_rx && strada_pcre2_code_free_fn
                 && shared_handle_release(sv->value.pcre2_rx)) {
                 strada_pcre2_code_free_fn(sv->value.pcre2_rx);
             }
             sv->value.pcre2_rx = NULL;
-#else
-            if (sv->value.rx) {
-                if (shared_handle_release(sv->value.rx)) {
-                    regfree(sv->value.rx);
-                    free(sv->value.rx);
-                }
-                sv->value.rx = NULL;
-            }
-#endif
             break;
         case STRADA_CSTRUCT:
             if (sv->value.ptr) free(sv->value.ptr);
@@ -21748,12 +20695,8 @@ static inline __attribute__((always_inline)) void arena_release_backbone(StradaV
             if (sv->value.fh && shared_handle_release(sv->value.fh)) strada_close_fh_meta(sv->value.fh);
             break;
         case STRADA_REGEX:
-#ifdef HAVE_PCRE2
             if (sv->value.pcre2_rx && strada_pcre2_code_free_fn && shared_handle_release(sv->value.pcre2_rx))
                 strada_pcre2_code_free_fn(sv->value.pcre2_rx);
-#else
-            if (sv->value.rx && shared_handle_release(sv->value.rx)) { regfree(sv->value.rx); free(sv->value.rx); }
-#endif
             break;
         case STRADA_SOCKET:
             if (sv->value.sock && shared_handle_release(sv->value.sock)) {
@@ -30958,16 +29901,9 @@ static void strada_release_payload(StradaValue *sv) {
             if (old_ptr && shared_handle_release(old_ptr)) strada_close_fh_meta((FILE *)old_ptr);
             break;
         case STRADA_REGEX:
-#ifdef HAVE_PCRE2
             if (old_ptr && shared_handle_release(old_ptr)) {
                 if (strada_pcre2_code_free_fn) strada_pcre2_code_free_fn(old_ptr);
             }
-#else
-            if (old_ptr && shared_handle_release(old_ptr)) {
-                regfree((regex_t *)old_ptr);
-                free(old_ptr);
-            }
-#endif
             break;
         case STRADA_SOCKET:
             if (old_ptr && shared_handle_release(old_ptr)) {
@@ -31238,11 +30174,7 @@ static void strada_copy_payload_into(StradaValue *dst, StradaValue *src) {
         }
         case STRADA_REGEX:
             dst->value = src->value;
-#ifdef HAVE_PCRE2
             if (src->value.pcre2_rx) shared_handle_retain(src->value.pcre2_rx);
-#else
-            if (src->value.rx) shared_handle_retain(src->value.rx);
-#endif
             break;
         case STRADA_FILEHANDLE:
             dst->value.fh = src->value.fh;
@@ -39496,9 +38428,8 @@ StradaValue* strada_fnmatch(StradaValue *pattern_val, StradaValue *string_val) {
  * compiler sources as a bare builtin, see strada_read_meta_section). */
 /* Why a constant pattern does not compile, "" when it does: the compiler
  * reports it where the pattern is written (a match with it is always
- * false at run time). Without PCRE2 nothing is checked. */
+ * false at run time). */
 StradaValue* strada_regex_error(StradaValue *pattern, StradaValue *flags) {
-#ifdef HAVE_PCRE2
     char *p = strada_to_str(pattern), *f = strada_to_str(flags);
     char fl[8], err[512];
     int nf = 0;
@@ -39516,10 +38447,6 @@ StradaValue* strada_regex_error(StradaValue *pattern, StradaValue *flags) {
     }
     free(t); free(p); free(f);
     return r;
-#else
-    (void)pattern; (void)flags;
-    return strada_new_str("");
-#endif
 }
 StradaValue* strada_file_mtime_ns(StradaValue *path_val) {
     char _tb[PATH_MAX];

@@ -47,8 +47,7 @@ B<Directory structure for translations:>
 B<Compile with:>
 
     ./stradac myapp.strada myapp.c
-    gcc -o myapp myapp.c lib/Gettext/gettext_wrapper.c runtime/strada_runtime.c \
-        -Iruntime -ldl -lm
+    gcc -o myapp myapp.c lib/Gettext/gettext_wrapper.c -Iruntime $(./strada --embed-ldflags)
 
 =head1 FUNCTIONS
 

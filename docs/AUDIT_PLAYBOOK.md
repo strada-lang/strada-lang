@@ -46,7 +46,7 @@ Each audit cycle follows six ordered phases until a full 4-shard audit finds **z
 ## Core Codebase Invariants
 
 - **No Ternary Operator in `compiler/*.strada`**: Stage-1 `bootstrap/stradac` does not parse `cond ? a : b`; always use `if`/`elsif`/`else` in compiler source modules.
-- **Sync Runtime Headers**: Whenever runtime structs, macros, flags, or declarations change, keep `runtime/strada_runtime.h` and `runtime/strada_runtime_tcc.h` synchronized and check `-DSTRADA_NO_TLS` compilation (`gcc -DSTRADA_NO_TLS -fsyntax-only -Iruntime runtime/strada_runtime.c`).
+- **Sync Runtime Headers**: Whenever runtime structs, macros, flags, or declarations change, keep `runtime/strada_runtime.h` and `runtime/strada_runtime_tcc.h` synchronized and check `-DSTRADA_NO_TLS` compilation (`gcc -DSTRADA_NO_TLS -DHAVE_PCRE2 -Ivendor/pcre2/src -fsyntax-only -Iruntime runtime/strada_runtime.c`).
 - **Compiled vs VM Parity**: Any language feature or bugfix affecting runtime semantics should behave identically across compiled executables (`./strada`) and the bytecode VM (`interpreter/strada-interp`).
 - **Clean Working Tree**: Never leave compiled test binaries, `.c` scratch outputs, or temporary files inside the repository.
 
@@ -63,7 +63,7 @@ make tools
 
 ### Pre-Commit Clean Non-`DEV` Full Build
 ```bash
-gcc -DSTRADA_NO_TLS -fsyntax-only -Iruntime runtime/strada_runtime.c
+gcc -DSTRADA_NO_TLS -DHAVE_PCRE2 -Ivendor/pcre2/src -fsyntax-only -Iruntime runtime/strada_runtime.c
 make clean && make -C interpreter clean && make && make test-selfhost && make libs && make interpreter && make -C interpreter vm && make tools && make -C lib/usb clean all && make -C lib/perl5 clean all
 ```
 

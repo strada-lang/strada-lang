@@ -583,7 +583,7 @@ make quick
 
 # 2. Compile a program with self-hosting compiler
 ./stradac program.strada program.c
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 ./program
 
 # Or use the shortcut:

@@ -16,8 +16,8 @@
 */
 
 # mathlib.strada - Shared library with C-callable functions
-# Compile with: stradac mathlib.strada mathlib.c
-# Then: gcc -shared -fPIC -o libmathlib.so mathlib.c runtime/strada_runtime.c -I runtime
+# Compile with: strada --shared mathlib.strada
+# A C program that loads it links the runtime: cc host.c $(strada --embed-ldflags)
 
 # Add two integers - exported as C function
 func add_integers(int $a, int $b) int {

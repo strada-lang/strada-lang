@@ -590,7 +590,6 @@ static void test_r11_runtime(void) {
     assert(rx_rc == 1);
     free(rx_out);
 
-#ifdef HAVE_PCRE2
     rx_out = NULL; rx_olen = 0;
     rx_rc = strada_regex_replace_capture_len("\xC3\xA9", 2, 1, "\\p{Ll}", "X", "", 0, &rx_out, &rx_olen);
     assert(rx_rc == 1 && rx_olen == 1 && rx_out[0] == 'X');
@@ -600,7 +599,6 @@ static void test_r11_runtime(void) {
     rx_rc = strada_regex_replace_capture_len("\xff\xfe", 2, 0, "\\xff", "Z", "", 0, &rx_out, &rx_olen);
     assert(rx_rc == 1 && rx_olen == 2 && rx_out[0] == 'Z' && (unsigned char)rx_out[1] == 0xfe);
     free(rx_out);
-#endif
 
     /* R11-RT5: %vld format and snprintf < 0 deterministic temp[0] = '\0' */
     StradaValue *fmt_v = strada_new_str("%vld");
@@ -1259,20 +1257,12 @@ void test_r14_runtime() {
         StradaValue *p_a = strada_new_str("a");
         StradaValue *r_meta = strada_new_str("[$&]");
         StradaValue *res1 = strada_regex_replace_sv(s, p_a, r_meta, "", 0);
-#ifdef HAVE_PCRE2
         assert(res1 && res1->type == STRADA_STR && strcmp(res1->value.pv, "c[a]t") == 0);
-#else
-        assert(res1 && res1->type == STRADA_STR && strcmp(res1->value.pv, "c[$&]t") == 0);
-#endif
         strada_decref(res1);
 
         StradaValue *r_ctx = strada_new_str("[$0$$]");
         StradaValue *res2 = strada_regex_replace_sv(s, p_a, r_ctx, "", 0);
-#ifdef HAVE_PCRE2
         assert(res2 && res2->type == STRADA_STR && strcmp(res2->value.pv, "c[a$]t") == 0);
-#else
-        assert(res2 && res2->type == STRADA_STR && strcmp(res2->value.pv, "c[$0$$]t") == 0);
-#endif
         strada_decref(res2);
 
         StradaValue *p_empty = strada_new_str("");
@@ -1284,12 +1274,8 @@ void test_r14_runtime() {
         StradaValue *sbin = strada_new_str_len("a\0b", 3);
         StradaValue *r_e = strada_new_str("");
         StradaValue *res4 = strada_regex_replace_sv(sbin, p_empty, r_e, "", 1);
-#ifdef HAVE_PCRE2
         assert(res4 && res4->type == STRADA_STR && STRADA_STR_BYTELEN(res4) == 3);
         assert(memcmp(res4->value.pv, "a\0b", 3) == 0);
-#else
-        assert(res4 && res4->type == STRADA_STR && strcmp(res4->value.pv, "a") == 0);
-#endif
         strada_decref(res4);
 
         strada_decref(sbin);

@@ -9,7 +9,7 @@
 #
 # Usage (static linking - recommended):
 #   make              # builds gettext_wrapper.o
-#   gcc -o myapp myapp.c gettext_wrapper.o runtime/strada_runtime.c ...
+#   gcc -o myapp myapp.c gettext_wrapper.o -Iruntime $$(./strada --embed-ldflags)
 #
 # Usage (dynamic linking - legacy):
 #   make shared       # builds libgettext_wrapper.so

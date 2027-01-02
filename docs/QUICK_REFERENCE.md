@@ -24,7 +24,7 @@ make run PROG=myprogram
 ./stradac program.strada program.c        # Compile to C
 ./stradac -g program.strada program.c     # With debug line info
 ./stradac -t program.strada program.c     # Show timing stats
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm -lpthread
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 ./program
 ```
 
@@ -1678,8 +1678,7 @@ Key functions: `strada_to_int()`, `strada_to_str()`, `strada_new_int()`, `strada
 ./stradac mylib.strada mylib.c
 
 # 2. Link with C program
-gcc -o prog main.c mylib.c runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+gcc -o prog main.c mylib.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ```c

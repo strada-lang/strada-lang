@@ -20,8 +20,7 @@ From the project root:
 gcc -o examples/c_integration/c_calls_strada \
     examples/c_integration/c_calls_strada_main.c \
     examples/c_integration/c_calls_strada_lib.c \
-    runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+    -Iruntime $(./strada --embed-ldflags)
 
 # 3. Run
 ./examples/c_integration/c_calls_strada

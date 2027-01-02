@@ -19,8 +19,7 @@
 #
 # Build as shared library:
 #   cd perl/Strada/example
-#   ../../../stradac math_lib.strada math_lib.c
-#   gcc -shared -fPIC -o libmath.so math_lib.c ../../../runtime/strada_runtime.c -I../../../runtime -ldl -lm -rdynamic
+#   ./build.sh
 
 package math_lib;
 

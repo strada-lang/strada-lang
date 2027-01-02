@@ -23,8 +23,7 @@
  *   2. gcc -o examples/c_calls_strada \
  *          examples/c_calls_strada_main.c \
  *          examples/c_calls_strada_lib.c \
- *          runtime/strada_runtime.c \
- *          -Iruntime -ldl -lm
+ *          -Iruntime $(./strada --embed-ldflags)
  *   3. ./examples/c_calls_strada
  */
 

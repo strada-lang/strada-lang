@@ -775,7 +775,7 @@ static const char *vm_to_cstr(VMValue v, char *buf, size_t bufsz) {
         if (isnan(nv)) { snprintf(buf, bufsz, "NaN"); return buf; }
         if (isinf(nv)) { snprintf(buf, bufsz, "%s", nv < 0 ? "-Inf" : "Inf"); return buf; }
         if (nv == 0.0) { snprintf(buf, bufsz, "0"); return buf; }
-        snprintf(buf, bufsz, "%.15g", nv);
+        strada_num_g15(nv, buf, bufsz);
         return buf;
     }
     switch (VM_PTR_TYPE(v)) {

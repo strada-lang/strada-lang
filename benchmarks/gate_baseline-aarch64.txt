@@ -14,7 +14,7 @@ c:bench_functions 23688556
 c:bench_gc 6713639587
 c:bench_hotpaths 5282136019
 c:bench_interp 8823266758
-c:bench_json 1631598163
+c:bench_json 1574252434
 c:bench_oop 474624993
 c:bench_pipeline 2833619069
 c:bench_regex 6156656467

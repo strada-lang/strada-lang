@@ -1049,6 +1049,7 @@ char* strada_to_str_ss(StradaValue *sv); /* Returns StradaString-backed char* â€
 StradaValue* strada_to_str_sv(StradaValue *sv); /* Returns owned STRADA_STR StradaValue* (cleanup-stack friendly) */
 void strada_cstr_free(char *s);          /* Free a strada_to_str_ss() result (handles both SS and malloc'd) */
 const char* strada_to_str_buf(StradaValue *sv, char *buf, size_t buflen);  /* Non-allocating variant */
+int strada_num_g15(double nv, char *buf, size_t buflen);   /* "%.15g" */
 const char* strada_path_buf(StradaValue *sv, char *buf, size_t buflen); /* "" if the path contains a NUL byte */
 const char* strada_path_pv(StradaValue *str_sv);
 StradaValue* strada_autoviv_slot_array(StradaValue **slot); /* push(@$v,..) with $v undef */

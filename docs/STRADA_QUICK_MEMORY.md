@@ -28,7 +28,7 @@ make
 
 # Manual two-step
 ./stradac program.strada program.c
-gcc -o program program.c runtime/strada_runtime.c -Iruntime -ldl -lm
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 
 # Fast checks
 ./strada --check program.strada  # syntax/semantic check only, reports all errors

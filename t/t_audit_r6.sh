@@ -76,7 +76,7 @@ EOF
 bs_rc=1
 bs_out=""
 if "$PROJECT_DIR/bootstrap/stradac" "$aud_dir/bs_r6.strada" "$aud_dir/bs_r6.c" >"$aud_dir/bs_r6.log" 2>&1 \
-    && gcc ${STRADA_TEST_GCC_OPT:--O0} -I"$PROJECT_DIR/runtime" "$aud_dir/bs_r6.c" "$PROJECT_DIR/runtime/strada_runtime.c" -ldl -lm -lpthread -o "$aud_dir/bs_r6" >>"$aud_dir/bs_r6.log" 2>&1; then
+    && gcc ${STRADA_TEST_GCC_OPT:--O0} -I"$PROJECT_DIR/runtime" "$aud_dir/bs_r6.c" "$PROJECT_DIR/runtime/strada_runtime.c" -DHAVE_PCRE2 $STRADA_PCRE2_CFLAGS $STRADA_PCRE2_LIBS -ldl -lm -lpthread -o "$aud_dir/bs_r6" >>"$aud_dir/bs_r6.log" 2>&1; then
     bs_out=$(timeout 15 "$aud_dir/bs_r6" 2>&1) && bs_rc=0 || bs_rc=$?
 else
     bs_out=$(tail -n 20 "$aud_dir/bs_r6.log" 2>/dev/null || true)

@@ -34,7 +34,7 @@ test: $(TARGET)
 	./$(TARGET) ../examples/test_simple.strada ../examples/test_simple.c
 	@echo ""
 	@echo "=== Compiling Generated C Code ==="
-	$(CC) -o ../examples/test_simple ../examples/test_simple.c ../runtime/strada_runtime.c -I../runtime $(RUNTIME_LIBS)
+	$(CC) -o ../examples/test_simple ../examples/test_simple.c -I../runtime $$(../strada --embed-ldflags)
 	@echo ""
 	@echo "=== Running Compiled Program ==="
 	../examples/test_simple

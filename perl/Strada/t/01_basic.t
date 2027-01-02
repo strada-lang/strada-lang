@@ -19,7 +19,7 @@ subtest 'Low-level API' => sub {
     my $handle = Strada::load($lib_path);
     ok($handle, 'load() returns handle');
 
-    my $add_func = Strada::get_func($handle, 'math_lib__add');
+    my $add_func = Strada::get_func($handle, 'math_lib_add');
     ok($add_func, 'get_func() returns function pointer');
 
     my $result = Strada::call($add_func, 2, 3);
@@ -34,11 +34,11 @@ subtest 'High-level API' => sub {
     my $lib = Strada::Library->new($lib_path);
     ok($lib, 'Library->new() works');
 
-    is($lib->call('math_lib__add', 10, 20), 30, 'add works');
-    is($lib->call('math_lib__subtract', 50, 30), 20, 'subtract works');
-    is($lib->call('math_lib__multiply', 6, 7), 42, 'multiply works');
+    is($lib->call('math_lib_add', 10, 20), 30, 'add works');
+    is($lib->call('math_lib_subtract', 50, 30), 20, 'subtract works');
+    is($lib->call('math_lib_multiply', 6, 7), 42, 'multiply works');
 
-    my $greeting = $lib->call('math_lib__greet', 'Perl');
+    my $greeting = $lib->call('math_lib_greet', 'Perl');
     is($greeting, 'Hello, Perl!', 'greet works');
 
     $lib->unload();
@@ -50,11 +50,11 @@ subtest 'Array handling' => sub {
     my $lib = Strada::Library->new($lib_path);
 
     # Get array from Strada
-    my $nums = $lib->call('math_lib__get_numbers');
+    my $nums = $lib->call('math_lib_get_numbers');
     is_deeply($nums, [10, 20, 30, 40, 50], 'get_numbers returns array');
 
     # Pass array to Strada
-    my $sum = $lib->call('math_lib__sum_array', [1, 2, 3, 4, 5]);
+    my $sum = $lib->call('math_lib_sum_array', [1, 2, 3, 4, 5]);
     is($sum, 15, 'sum_array works with array arg');
 
     $lib->unload();
@@ -65,13 +65,13 @@ subtest 'Hash handling' => sub {
     my $lib = Strada::Library->new($lib_path);
 
     # Get hash from Strada
-    my $person = $lib->call('math_lib__get_person');
+    my $person = $lib->call('math_lib_get_person');
     is($person->{name}, 'Alice', 'get_person returns correct name');
     is($person->{age}, 30, 'get_person returns correct age');
     is($person->{city}, 'Boston', 'get_person returns correct city');
 
     # Pass hash to Strada
-    my $desc = $lib->call('math_lib__describe_person', { name => 'Bob', age => 25 });
+    my $desc = $lib->call('math_lib_describe_person', { name => 'Bob', age => 25 });
     is($desc, 'Bob is 25 years old', 'describe_person works with hash arg');
 
     $lib->unload();

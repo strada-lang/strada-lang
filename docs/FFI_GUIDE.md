@@ -371,8 +371,7 @@ func greet(str $name) str {
 ./stradac mylib.strada mylib.c
 
 # Compile and link
-gcc -o myprogram main.c mylib.c runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+gcc -o myprogram main.c mylib.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ### Creating Shared Libraries from Strada
@@ -782,8 +781,7 @@ void process_data(StradaValue *data);
 
 ```bash
 # Required for C code to call back into Strada runtime
-gcc -rdynamic -o program program.c runtime/strada_runtime.c \
-    -Iruntime -ldl -lm
+gcc -o program program.c -Iruntime $(./strada --embed-ldflags)
 ```
 
 ---
